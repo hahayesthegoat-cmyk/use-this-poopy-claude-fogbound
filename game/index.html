@@ -51,6 +51,18 @@ html,body{margin:0;height:100%;background:#07080b;color:var(--ink);font:16px/1.5
   <form id="cform" style="display:flex;gap:6px"><input id="cin" autocomplete="off" placeholder="Give Claude a tip… (T)" style="flex:1;font:16px Oswald;padding:8px 10px;min-height:44px;background:#000c;color:#fff;border:1px solid #5fd3ff88">
   <button id="cmic" type="button" title="Talk" style="display:none;min-width:44px;min-height:44px;font-size:18px;background:#000c;color:#fff;border:1px solid #5fd3ff88;cursor:pointer">🎤</button>
   <button id="cspk" type="button" title="Voice replies" style="display:none;min-width:44px;min-height:44px;font-size:18px;background:#000c;color:#fff;border:1px solid #5fd3ff88;cursor:pointer">🔊</button></form></div>
+<div id="icm" style="display:none;position:fixed;inset:0;z-index:20;background:#000d;overflow-y:auto;padding:16px">
+  <div style="max-width:820px;margin:0 auto;background:#0e0f14;border:1px solid #ffd35a66;padding:16px">
+    <b style="color:#ffd35a;font-size:22px">Custom status icons</b>
+    <p style="color:#cfc8bb;margin:6px 0 10px">Pick one image with all your icons on it (on a dark background). The game finds each icon and sorts them in reading order: Healthy, Injured, Dying, Hooked, Sacrificed, Escaped, then Carried. Fix any slot with its menu. Saved in this browser only.</p>
+    <label style="display:inline-block;padding:10px 16px;min-height:44px;border:1px solid #5fd3ff88;cursor:pointer;color:#bfefff">Choose icon sheet<input id="icfile" type="file" accept="image/*" style="display:none"></label>
+    <span id="icinfo" style="color:#8a8378;margin-left:8px"></span>
+    <canvas id="icsheet" style="display:block;max-width:100%;margin:10px 0;background:#000"></canvas>
+    <div id="icslots" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+      <button id="icsave" style="font:700 16px Oswald;padding:10px 20px;min-height:44px;cursor:pointer;background:#c8102e;color:#fff;border:0">Save icons</button>
+      <button id="icreset" style="font:16px Oswald;padding:10px 20px;min-height:44px;cursor:pointer;background:none;color:#fff;border:1px solid #fff4">Back to default icons</button>
+      <button id="icclose" style="font:16px Oswald;padding:10px 20px;min-height:44px;cursor:pointer;background:none;color:#fff;border:1px solid #fff4">Close</button></div></div></div>
 <div id="ov"><div>
   <h1 id="ttl">FOGBOUND</h1>
   <p id="msg">Repair 4 generators, open an exit gate and get out. The Butcher is out there. When the heartbeat gets loud, run.</p>
@@ -72,7 +84,7 @@ html,body{margin:0;height:100%;background:#07080b;color:var(--ink);font:16px/1.5
   <p style="margin:4px 0;color:#ffd35a">Killer difficulty</p>
   <div id="diffpick" style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin:0 auto 10px;max-width:760px;pointer-events:auto"></div>
   <p style="margin:4px 0;color:#ffd35a">Team</p>
-  <div style="margin:0 auto 10px;pointer-events:auto"><button id="teambtn" style="font:15px Oswald;padding:8px 16px;min-height:44px;cursor:pointer;color:#fff;border:1px solid #ffd35a;background:#ffd35a26"></button></div>
+  <div style="margin:0 auto 10px;pointer-events:auto"><button id="icbtn" style="font:15px Oswald;padding:8px 16px;min-height:44px;cursor:pointer;color:#fff;border:1px solid #5fd3ff88;background:#ffffff0a;margin-right:6px">🎨 Custom icons</button><button id="teambtn" style="font:15px Oswald;padding:8px 16px;min-height:44px;cursor:pointer;color:#fff;border:1px solid #ffd35a;background:#ffd35a26"></button></div>
   <p style="margin:4px 0;color:#ffd35a">Bring an item</p>
   <div id="itempick" style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin:0 auto 10px;pointer-events:auto"></div>
   <div id="maps" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:6px auto 12px;max-width:640px;pointer-events:auto"></div>
@@ -445,7 +457,7 @@ function tmUpdate(dt){const calm=['stun','blind','leave','break','kvault','open'
   // team HUD
   const html=TM.map(t=>{const k=icoOf(t),hot=['down','hooked','carried'].includes(k),bar=k==='hooked'?Math.max(0,t.hookT/60):k==='carried'?1-Math.min(1,t.wig||0):k==='down'?1:0;
     return `<div style="display:flex;align-items:center;gap:8px;opacity:${k==='dead'||k==='out'?.7:1}">
-      <div style="width:46px;height:46px;flex:none;display:grid;place-items:center;border:1px solid ${hot?'#ff3b3b':'#ffffff40'};background:${hot?'radial-gradient(#7a0f14,#1a0506)':'#0009'}"><svg viewBox="0 0 24 24" width="32" height="32">${ICO[k]}</svg></div>
+      <div style="width:46px;height:46px;flex:none;display:grid;place-items:center;border:1px solid ${hot?'#ff3b3b':'#ffffff40'};background:${hot?'radial-gradient(#7a0f14,#1a0506)':'#0009'}">${CUSTOM[k]||(k==="carried"&&CUSTOM.down)?`<img src="${CUSTOM[k]||CUSTOM.down}" width="40" height="40" style="object-fit:contain" alt="">`:`<svg viewBox="0 0 24 24" width="32" height="32">${ICO[k]}</svg>`}</div>
       <div style="min-width:96px"><div style="font-size:15px;line-height:1.1">${t.name}</div><div style="font-size:12px;color:#9fd8ff">${LBL[k]}</div>
       ${hot?`<div style="height:4px;margin-top:3px;background:#ffffff22"><div style="height:100%;width:${Math.round(bar*100)}%;background:#e0303a"></div></div>`:''}</div></div>`}).join('');
   if(html!==tmHTML){tmHTML=html;$('team').innerHTML=html}}
@@ -459,6 +471,7 @@ const ICO={
   dead:'<path d="M12 3c-4.7 0-8 3.2-8 7.6 0 2.6 1.2 4.3 2.8 5.3V19h10.4v-3.1c1.6-1 2.8-2.7 2.8-5.3C20 6.2 16.7 3 12 3z" fill="#e8f4ff"/><circle cx="8.8" cy="11" r="2" fill="#140c0c"/><circle cx="15.2" cy="11" r="2" fill="#140c0c"/><path d="M10 16.2h4" stroke="#140c0c" stroke-width="1.4"/>',
   out:'<rect x="4" y="3" width="11" height="18" rx="1" fill="none" stroke="#e8f4ff" stroke-width="2"/><path d="M11 12h10m-3.5-3.5L21 12l-3.5 3.5" stroke="#7dff9a" stroke-width="2.2" fill="none" stroke-linecap="round"/>'};
 const icoOf=t=>t.state==='dead'?'dead':t.state==='out'?'out':t.state==='hooked'?'hooked':t.state==='down'?'down':(t.state==='carried'||t.state==='lifted')?'carried':t.hp===1?'injured':'healthy';
+let CUSTOM={};try{const c=JSON.parse(localStorage.getItem('fb_icons')||'{}');for(const k in c)if(typeof c[k]==='string'&&/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(c[k]))CUSTOM[k]=c[k]}catch(e){}
 const LBL={healthy:'Healthy',injured:'Injured',down:'Dying',carried:'Carried',hooked:'Hooked',dead:'Sacrificed',out:'Escaped'};
 const stain=new THREE.SpotLight(0xff0000,2.2,14,.45,.6);stain.position.set(0,2,0);km.add(stain);const st=new THREE.Object3D();st.position.set(0,0,6);km.add(st);stain.target=st;
 
@@ -649,6 +662,40 @@ function end(win){running=false;document.exitPointerLock?.();$('ttl').textConten
   dp.onclick=e=>{const b=e.target.closest('button');if(!b)return;DKEY=b.dataset.d;D=DIFFS[DKEY];try{localStorage.setItem('fb_diff',DKEY)}catch(e){}draw()};draw()}
 $('teambtn').textContent=TEAM_ON?'👥 3 bot teammates (Claude, Rook, Ivy): ON':'👤 Solo (no teammates)';
 $('teambtn').onclick=()=>{try{localStorage.setItem('fb_team',TEAM_ON?'0':'1')}catch(e){}location.reload()};
+// ---- custom icon pack ----
+{const SLOTS=['healthy','injured','down','hooked','dead','out','carried'],NM={healthy:'Healthy',injured:'Injured',down:'Dying',hooked:'Hooked',dead:'Sacrificed',out:'Escaped',carried:'Carried'};
+ let img=null,boxes=[],pick={},draft={...CUSTOM};
+ function detect(im){const w=Math.min(360,im.width),sc=w/im.width,h=Math.max(1,Math.round(im.height*sc)),c=document.createElement('canvas');c.width=w;c.height=h;
+   const x=c.getContext('2d');x.drawImage(im,0,0,w,h);const d=x.getImageData(0,0,w,h).data,m=new Uint8Array(w*h);
+   for(let i=0;i<w*h;i++){const r=d[i*4],g=d[i*4+1],b=d[i*4+2],br=(r+g+b)/3,blu=b>r+25&&g>r;m[i]=(br>105&&!blu)||(r>80&&r>g*1.6&&r>b*1.6)?1:0}
+   const seen=new Uint8Array(w*h);let comps=[];
+   for(let i=0;i<w*h;i++){if(!m[i]||seen[i])continue;let st=[i],x0=w,y0=h,x1=0,y1=0,n=0;seen[i]=1;
+     while(st.length){const k=st.pop(),px=k%w,py=k/w|0;n++;if(px<x0)x0=px;if(px>x1)x1=px;if(py<y0)y0=py;if(py>y1)y1=py;
+       for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const nx=px+dx,ny=py+dy;if(nx<0||ny<0||nx>=w||ny>=h)continue;const q=ny*w+nx;if(m[q]&&!seen[q]){seen[q]=1;st.push(q)}}}
+     comps.push({x0,y0,x1,y1,n})}
+   comps=comps.filter(b=>{const bw=b.x1-b.x0+1,bh=b.y1-b.y0+1;return b.n>w*h*.0015&&bw>5&&bh>5&&bw/bh<4&&bh/bw<4});
+   for(let again=true;again;){again=false;for(let i=0;i<comps.length;i++)for(let j=i+1;j<comps.length;j++){const a=comps[i],b=comps[j];
+     if(a.x0-4<=b.x1&&b.x0-4<=a.x1&&a.y0-4<=b.y1&&b.y0-4<=a.y1){a.x0=Math.min(a.x0,b.x0);a.y0=Math.min(a.y0,b.y0);a.x1=Math.max(a.x1,b.x1);a.y1=Math.max(a.y1,b.y1);a.n+=b.n;comps.splice(j,1);again=true;break}}}
+   comps.sort((a,b)=>(a.y0+a.y1)-(b.y0+b.y1));const rows=[];for(const b of comps){const cy=(b.y0+b.y1)/2,hh=b.y1-b.y0;const r=rows.find(r=>Math.abs(r.cy-cy)<Math.max(hh,r.h)*.55);if(r)r.items.push(b);else rows.push({cy,h:hh,items:[b]})}
+   return rows.flatMap(r=>r.items.sort((a,b)=>a.x0-b.x0)).slice(0,12).map(b=>({x:b.x0/sc,y:b.y0/sc,w:(b.x1-b.x0+1)/sc,h:(b.y1-b.y0+1)/sc}))}
+ function crop(b){const c=document.createElement('canvas');c.width=c.height=64;const x=c.getContext('2d'),sz=Math.max(b.w,b.h)*1.08;
+   x.drawImage(img,b.x+b.w/2-sz/2,b.y+b.h/2-sz/2,sz,sz,0,0,64,64);return c.toDataURL('image/png')}
+ function drawSheet(){const cv=$('icsheet');if(!img){cv.style.display='none';return}cv.style.display='block';const k=Math.min(1,780/img.width);cv.width=img.width*k;cv.height=img.height*k;
+   const x=cv.getContext('2d');x.drawImage(img,0,0,cv.width,cv.height);x.lineWidth=2;x.font='bold 16px Oswald';
+   boxes.forEach((b,i)=>{x.strokeStyle='#5fd3ff';x.strokeRect(b.x*k,b.y*k,b.w*k,b.h*k);x.fillStyle='#5fd3ff';x.fillRect(b.x*k,b.y*k,20,20);x.fillStyle='#000';x.fillText(String(i+1),b.x*k+5,b.y*k+16)})}
+ function drawSlots(){$('icslots').innerHTML=SLOTS.map(k=>{const src=draft[k];
+   const opts=['<option value="">Default icon</option>',...boxes.map((b,i)=>`<option value="${i}" ${pick[k]===i?'selected':''}>Icon ${i+1}</option>`)].join('');
+   return `<div style="border:1px solid #fff2;padding:8px;display:flex;flex-direction:column;align-items:center;gap:6px"><div style="width:56px;height:56px;display:grid;place-items:center;background:#000">${src?`<img src="${src}" width="52" height="52" alt="">`:`<svg viewBox="0 0 24 24" width="36" height="36">${ICO[k]}</svg>`}</div>
+     <b>${NM[k]}</b><select data-k="${k}" style="font:15px Oswald;min-height:36px;width:100%;background:#000;color:#fff;border:1px solid #fff4">${opts}</select></div>`}).join('')}
+ $('icslots').onchange=e=>{const k=e.target.dataset.k;if(!k)return;const v=e.target.value;if(v===''){delete pick[k];delete draft[k]}else{pick[k]=+v;draft[k]=crop(boxes[+v])}drawSlots()};
+ $('icfile').onchange=e=>{const f=e.target.files[0];if(!f)return;const u=URL.createObjectURL(f),im=new Image();
+   im.onload=()=>{img=im;boxes=detect(im);pick={};draft={};SLOTS.forEach((k,i)=>{if(boxes[i]){pick[k]=i;draft[k]=crop(boxes[i])}});
+     $('icinfo').textContent=boxes.length?`Found ${boxes.length} icon${boxes.length>1?'s':''}.`:'No icons found: try a sheet with light icons on a dark background.';drawSheet();drawSlots()};
+   im.onerror=()=>{$('icinfo').textContent="That file couldn't be opened as an image."};im.src=u};
+ $('icbtn').onclick=()=>{draft={...CUSTOM};pick={};$('icm').style.display='block';drawSheet();drawSlots()};
+ $('icclose').onclick=()=>{$('icm').style.display='none'};
+ $('icsave').onclick=()=>{CUSTOM={...draft};try{localStorage.setItem('fb_icons',JSON.stringify(CUSTOM))}catch(e){$('icinfo').textContent="Couldn't save in this browser (storage full or blocked)."}tmHTML='';$('icm').style.display='none'};
+ $('icreset').onclick=()=>{draft={};pick={};CUSTOM={};try{localStorage.removeItem('fb_icons')}catch(e){}tmHTML='';drawSlots()};}
 // ---- pre-match item ----
 let START_ITEM='none';try{START_ITEM=localStorage.getItem('fb_item')||'none'}catch(e){}if(START_ITEM!=='none'&&!ITEMS[START_ITEM])START_ITEM='none';
 {const ip=$('itempick'),draw=()=>{ip.innerHTML=[['none','No item'],...Object.entries(ITEMS).map(([k,v])=>[k,v.n])].map(([k,n])=>{const on=k===START_ITEM;
