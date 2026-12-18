@@ -1,0 +1,23 @@
+{
+  "name": "fogbound",
+  "productName": "Fogbound",
+  "version": "1.0.0",
+  "description": "A 3D asymmetric horror survival game in the style of Dead by Daylight.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable nsis --publish never"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.eternal.fogbound",
+    "productName": "Fogbound",
+    "files": ["main.js", "game/**/*"],
+    "win": { "target": ["portable", "nsis"] },
+    "portable": { "artifactName": "Fogbound-${version}-portable.exe" },
+    "nsis": { "artifactName": "Fogbound-${version}-setup.exe", "oneClick": false, "allowToChangeInstallationDirectory": true }
+  }
+}
