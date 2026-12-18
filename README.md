@@ -12,6 +12,11 @@ Repair generators, loop the killer with pallets and windows, hide in lockers, op
 
 Pushing a tag like `v1.0.1` also attaches the exe files to a GitHub Release.
 
+## Updates
+
+The app loads the live version from GitHub Pages whenever you're online, so it updates itself; offline it uses the copy built into the app.
+Play in the browser: https://hahayesthegoat-cmyk.github.io/use-this-poopy-claude-fogbound/
+
 ## Controls
 
 | Key | Action |
