@@ -124,7 +124,12 @@ func _ready() -> void:
 	multiplayer.connection_failed.connect(func(): _status("Couldn't connect. Check the IP, and that the host is hosting."))
 	multiplayer.server_disconnected.connect(_on_server_gone)
 	# automated tests
-	if OS.has_environment("FOGBOUND_AUTOTEST"):
+	if OS.has_environment("FOGBOUND_SHOT"):
+		_solo()
+		var ts = load("res://tests/shot.gd").new()
+		ts.main = self
+		add_child(ts)
+	elif OS.has_environment("FOGBOUND_AUTOTEST"):
 		_solo()
 		var tst = load("res://tests/autotest.gd").new()
 		tst.main = self
@@ -149,32 +154,59 @@ func _ready() -> void:
 func _environment() -> void:
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.03, 0.035, 0.05)
+	var sky := Sky.new()
+	var sm := ProceduralSkyMaterial.new()
+	sm.sky_top_color = Color(0.03, 0.05, 0.1)
+	sm.sky_horizon_color = Color(0.2, 0.24, 0.32)
+	sm.ground_horizon_color = Color(0.2, 0.24, 0.32)
+	sm.ground_bottom_color = Color(0.04, 0.05, 0.07)
+	sm.sun_angle_max = 8.0
+	sm.sun_curve = 0.3
+	sky.sky_material = sm
+	env.sky = sky
+	env.background_mode = Environment.BG_SKY
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.35, 0.42, 0.58)
-	env.ambient_light_energy = 0.45
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.15
+	env.ambient_light_color = Color(0.42, 0.5, 0.68)
+	env.ambient_light_energy = 0.75
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_exposure = 1.25
+	env.tonemap_white = 6.0
+	# misty depth fog, so distant things fade to blue-grey instead of black
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.09, 0.11, 0.15)
-	env.fog_density = 0.03
+	env.fog_light_color = Color(0.22, 0.26, 0.34)
+	env.fog_light_energy = 1.0
+	env.fog_density = 0.018
+	env.fog_sky_affect = 0.6
+	env.fog_aerial_perspective = 0.3
 	env.volumetric_fog_enabled = true
-	env.volumetric_fog_density = 0.025
-	env.volumetric_fog_albedo = Color(0.55, 0.6, 0.72)
-	env.volumetric_fog_length = 48.0
+	env.volumetric_fog_density = 0.012
+	env.volumetric_fog_albedo = Color(0.7, 0.75, 0.85)
+	env.volumetric_fog_length = 40.0
+	env.volumetric_fog_ambient_inject = 0.4
 	env.glow_enabled = true
-	env.glow_intensity = 0.9
-	env.glow_bloom = 0.08
+	env.glow_intensity = 0.6
+	env.glow_bloom = 0.04
+	env.glow_hdr_threshold = 1.2
 	env.ssao_enabled = true
+	env.ssao_radius = 1.2
+	env.ssao_intensity = 1.6
+	env.ssil_enabled = true
+	env.ssil_intensity = 0.8
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.08
+	env.adjustment_saturation = 0.95
 	we.environment = env
 	add_child(we)
 	var moon := DirectionalLight3D.new()
-	moon.light_color = Color(0.62, 0.7, 1.0)
-	moon.light_energy = 0.45
+	moon.light_color = Color(0.66, 0.76, 1.0)
+	moon.light_energy = 1.1
+	moon.light_angular_distance = 1.2
 	moon.shadow_enabled = true
-	moon.rotation_degrees = Vector3(-50, 35, 0)
-	moon.directional_shadow_max_distance = 60.0
+	moon.shadow_opacity = 0.82
+	moon.shadow_blur = 1.5
+	moon.rotation_degrees = Vector3(-42, 35, 0)
+	moon.directional_shadow_max_distance = 70.0
+	moon.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	add_child(moon)
 
 func _noise_tex(freq: float, normal := false, col_a := Color.BLACK, col_b := Color.WHITE) -> NoiseTexture2D:
@@ -196,30 +228,86 @@ func _noise_tex(freq: float, normal := false, col_a := Color.BLACK, col_b := Col
 		t.color_ramp = g
 	return t
 
-func _mat(col: Color, rough := 0.9, metal := 0.0, tex_scale := 0.5) -> StandardMaterial3D:
+var _texcache := {}
+func _tex(path: String) -> Texture2D:
+	if not _texcache.has(path):
+		_texcache[path] = load(path)
+	return _texcache[path]
+
+## Textured PBR material (tileable maps from tools/make_textures.py), world-space triplanar.
+func _tmat(tname: String, tint := Color.WHITE, tile := 2.0, cull_off := false) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.albedo_texture = _noise_tex(0.03, false, Color(0.7, 0.7, 0.7), Color(1.1, 1.1, 1.1))
+	m.albedo_color = tint
+	m.albedo_texture = _tex("res://textures/%s_albedo.png" % tname)
 	m.normal_enabled = true
-	m.normal_texture = _noise_tex(0.06, true)
-	m.normal_scale = 0.6
-	m.roughness = rough
-	m.metallic = metal
+	m.normal_texture = _tex("res://textures/%s_normal.png" % tname)
+	m.normal_scale = 1.0
+	m.roughness_texture = _tex("res://textures/%s_rough.png" % tname)
+	m.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
+	m.roughness = 1.0
 	m.uv1_triplanar = true
-	m.uv1_scale = Vector3.ONE * tex_scale
+	m.uv1_world_triplanar = true
+	m.uv1_triplanar_sharpness = 4.0
+	m.uv1_scale = Vector3.ONE / tile
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	if cull_off:
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	return m
+
+## Painted / tinted wood (pallet planks etc.)
+func _mat(col: Color, _rough := 0.9, _metal := 0.0, _tex_scale := 0.5) -> StandardMaterial3D:
+	return _tmat("wood", col * 2.2, 1.2)
 
 var M := {}
 func _materials() -> void:
-	M.stone = _mat(Color(0.42, 0.4, 0.37))
-	M.brick = _mat(Color(0.36, 0.25, 0.22))
-	M.wood = _mat(Color(0.45, 0.32, 0.2))
-	M.dark = _mat(Color(0.2, 0.15, 0.11))
-	M.metal = _mat(Color(0.33, 0.36, 0.4), 0.5, 0.6)
-	M.bark = _mat(Color(0.22, 0.16, 0.11))
-	M.leaves = _mat(Color(0.07, 0.15, 0.09))
-	M.rust = _mat(Color(0.55, 0.28, 0.15), 0.8, 0.4)
-	M.rope = _mat(Color(0.6, 0.52, 0.38))
+	M.stone = _tmat("stone", Color(1, 1, 1), 2.0)
+	M.brick = _tmat("brick", Color(1, 1, 1), 2.0)
+	M.wood = _tmat("wood", Color(1, 1, 1), 2.0)
+	M.dark = _tmat("wood", Color(0.5, 0.45, 0.42), 1.5)
+	M.metal = _tmat("metal", Color(1.5, 1.5, 1.5), 1.0)
+	M.bark = _tmat("bark", Color(1, 1, 1), 1.5)
+	M.leaves = _tmat("needles", Color(1, 1, 1), 1.0, true)
+	M.needles = M.leaves
+	M.rust = _tmat("rust", Color(1, 1, 1), 1.0)
+	var rope := StandardMaterial3D.new()
+	rope.albedo_color = Color(0.32, 0.27, 0.2)
+	rope.roughness = 1.0
+	M.rope = rope
+	var bulb := StandardMaterial3D.new()
+	bulb.albedo_color = Color(0.9, 0.85, 0.6)
+	bulb.emission_enabled = true
+	bulb.emission = Color(0.9, 0.8, 0.4)
+	bulb.emission_energy_multiplier = 0.6
+	M.bulb = bulb
+	M.ground = _tmat("ground", Color(1, 1, 1), 6.0)
+
+## Places a Blender prop (godot/models/props/<name>.glb) and swaps its placeholder materials for ours.
+func prop(pname: String, pos: Vector3, rot_y := 0.0, scl := 1.0, parent: Node = null) -> Node3D:
+	var n: Node3D = (load("res://models/props/%s.glb" % pname) as PackedScene).instantiate()
+	n.position = pos
+	n.rotation.y = rot_y
+	n.scale = Vector3.ONE * scl
+	(parent if parent else self).add_child(n)
+	for mi in n.find_children("*", "MeshInstance3D", true, false):
+		var msh: Mesh = mi.mesh
+		for i in msh.get_surface_count():
+			var sm: Material = msh.surface_get_material(i)
+			var key := sm.resource_name if sm else ""
+			if M.has(key):
+				mi.set_surface_override_material(i, M[key])
+	return n
+
+## Invisible collider (for props whose looks come from a model).
+func solid(x: float, z: float, w: float, d: float, h: float, y := 0.0, parent: Node = null) -> StaticBody3D:
+	var sb := StaticBody3D.new()
+	sb.position = Vector3(x, y + h / 2.0, z)
+	var cs := CollisionShape3D.new()
+	var sh := BoxShape3D.new()
+	sh.size = Vector3(w, h, d)
+	cs.shape = sh
+	sb.add_child(cs)
+	(parent if parent else nav).add_child(sb)
+	return sb
 
 ## Solid box with collision; parent = nav region so the killer paths around it.
 func box(x: float, z: float, w: float, d: float, h: float, m: Material, y := 0.0, parent: Node = null) -> StaticBody3D:
@@ -257,9 +345,9 @@ func _build_map() -> void:
 	gcs.shape = gsh
 	gcs.position.y = -0.5
 	g.add_child(gcs)
-	var gm := _mat(Color(0.17, 0.2, 0.13), 1.0, 0.0, 0.25)
+	var gm: Material = M.ground
 	var pm := PlaneMesh.new()
-	pm.size = Vector2(100, 100)
+	pm.size = Vector2(160, 160)
 	mesh(pm, gm, Vector3.ZERO, g)
 	nav.add_child(g)
 	# boundary walls with gate gaps
@@ -313,18 +401,15 @@ func _build_map() -> void:
 	for gp in GENS:
 		var gn := Gen.new()
 		gn.pos = Vector3(gp[0], 0, gp[1])
-		box(gp[0], gp[1], 1.4, 1.0, 1.1, M.metal)
+		solid(gp[0], gp[1], 1.4, 1.0, 1.1)
+		var gry := rng.randf_range(-0.3, 0.3) + (PI if rng.randf() < 0.5 else 0.0)
+		prop("generator", gn.pos, gry)
 		var lm := SphereMesh.new()
-		lm.radius = 0.18
-		lm.height = 0.36
+		lm.radius = 0.11
+		lm.height = 0.22
 		var lmat := StandardMaterial3D.new()
 		lmat.albedo_color = Color(0.2, 0.2, 0.2)
-		gn.lamp = mesh(lm, lmat, gn.pos + Vector3(0, 1.9, 0))
-		var pole := CylinderMesh.new()
-		pole.top_radius = 0.04
-		pole.bottom_radius = 0.04
-		pole.height = 0.8
-		mesh(pole, M.dark, gn.pos + Vector3(0, 1.5, 0))
+		gn.lamp = mesh(lm, lmat, gn.pos + Vector3(0.15, 1.86, -0.3).rotated(Vector3.UP, gry))
 		gens.append(gn)
 		taken.append(gn.pos)
 	# hooks
@@ -332,20 +417,8 @@ func _build_map() -> void:
 		var h := Node3D.new()
 		h.position = Vector3(hp[0], 0, hp[1])
 		add_child(h)
-		var pole := CylinderMesh.new()
-		pole.top_radius = 0.12
-		pole.bottom_radius = 0.15
-		pole.height = 3.4
-		mesh(pole, M.dark, Vector3(0, 1.7, 0), h)
-		var bmesh := BoxMesh.new()
-		bmesh.size = Vector3(1, 0.12, 0.12)
-		mesh(bmesh, M.dark, Vector3(0.45, 3.3, 0), h)
-		var tor := TorusMesh.new()
-		tor.inner_radius = 0.15
-		tor.outer_radius = 0.24
-		var hk := mesh(tor, M.rust, Vector3(0.9, 2.95, 0), h)
-		hk.rotation.x = PI / 2
-		box(hp[0], hp[1], 0.3, 0.3, 3.4, M.dark)
+		prop("hook", Vector3.ZERO, 0.0, 1.0, h)
+		solid(hp[0], hp[1], 0.3, 0.3, 3.4)
 		hooks.append(h)
 		taken.append(h.position)
 	taken.append(Vector3(-6, 0, 32))
@@ -366,41 +439,141 @@ func _build_map() -> void:
 				break
 		if not ok:
 			continue
+		var r := rng.randf()
+		if r < 0.78:
+			if abs(x + 6) < 8.0 and abs(z - 2) < 7.0:
+				continue
+			var near := false
+			for o in taken:
+				if Vector2(o.x - x, o.z - z).length() < 4.6:
+					near = true
+					break
+			if near:
+				continue
 		taken.append(Vector3(x, 0, z))
 		n += 1
-		if rng.randf() < 0.75:
-			var h := rng.randf_range(6, 11)
+		if r < 0.68:
 			var tr := StaticBody3D.new()
 			tr.position = Vector3(x, 0, z)
 			var cs := CollisionShape3D.new()
 			var cy := CylinderShape3D.new()
 			cy.radius = 0.4
-			cy.height = h
+			cy.height = 8.0
 			cs.shape = cy
-			cs.position.y = h / 2.0
+			cs.position.y = 4.0
 			tr.add_child(cs)
-			var trunk := CylinderMesh.new()
-			trunk.top_radius = 0.25
-			trunk.bottom_radius = 0.42
-			trunk.height = h
-			mesh(trunk, M.bark, Vector3(0, h / 2.0, 0), tr)
-			for k in 3:
-				var cone := CylinderMesh.new()
-				cone.top_radius = 0.0
-				cone.bottom_radius = 2.1 - k * 0.5
-				cone.height = h * 0.38
-				mesh(cone, M.leaves, Vector3(0, h * (0.45 + k * 0.2), 0), tr)
 			nav.add_child(tr)
+			prop(["pine_a", "pine_b", "pine_c"][rng.randi() % 3], Vector3(x, 0, z), rng.randf() * TAU, rng.randf_range(0.85, 1.2))
+		elif r < 0.78:
+			solid(x, z, 0.7, 0.7, 6.0)
+			prop(["dead_a", "dead_b"][rng.randi() % 2], Vector3(x, 0, z), rng.randf() * TAU, rng.randf_range(0.9, 1.15))
 		else:
-			var s := rng.randf_range(0.8, 2.0)
-			box(x, z, s * 1.6, s * 1.3, s, M.stone)
+			var sc := rng.randf_range(0.7, 1.3)
+			var nm: String = ["rock_a", "rock_b", "rock_c"][rng.randi() % 3]
+			var ext := {"rock_a": Vector3(1.3, 1.0, 0.8), "rock_b": Vector3(1.0, 0.9, 1.0), "rock_c": Vector3(1.6, 0.8, 0.6)}[nm] as Vector3
+			var ry := rng.randf() * TAU
+			# collider: rough box around the rock, axis-aligned is close enough at these sizes
+			var e: float = max(ext.x, ext.y) * sc * 1.6
+			solid(x, z, e, e, ext.z * sc * 1.3)
+			prop(nm, Vector3(x, -0.05, z), ry, sc)
+	_build_grass()
+	# a ring of trees outside the walls so the map edge is a forest, not a void
+	for k in 70:
+		var ang := k / 70.0 * TAU + rng.randf_range(-0.04, 0.04)
+		var rad := rng.randf_range(44, 60)
+		var p := Vector3(cos(ang) * rad, 0, sin(ang) * rad)
+		p.x = clamp(p.x, -62, 62)
+		p.z = clamp(p.z, -62, 62)
+		prop(["pine_a", "pine_b", "pine_c"][rng.randi() % 3], p, rng.randf() * TAU, rng.randf_range(1.0, 1.4))
+
+const GRASS_SHADER := """
+shader_type spatial;
+render_mode cull_disabled;
+uniform vec3 tip : source_color = vec3(0.2, 0.27, 0.1);
+uniform vec3 root : source_color = vec3(0.05, 0.065, 0.035);
+void vertex() {
+	float h = UV.y;
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float w = sin(TIME * 1.6 + wp.x * 0.7 + wp.z * 0.5) * 0.08 + sin(TIME * 3.1 + wp.x * 2.0) * 0.03;
+	VERTEX.x += w * h * h;
+	VERTEX.z += w * 0.6 * h * h;
+}
+void fragment() {
+	ALBEDO = mix(root, tip, UV.y) * (0.75 + 0.5 * COLOR.r);
+	ROUGHNESS = 1.0;
+	SPECULAR = 0.05;
+	BACKLIGHT = vec3(0.08, 0.12, 0.05);
+}
+"""
+
+func _grass_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var r := RandomNumberGenerator.new()
+	r.seed = 3
+	for b in 14:
+		var a := r.randf() * TAU
+		var off := Vector3(r.randf_range(-0.18, 0.18), 0, r.randf_range(-0.18, 0.18))
+		var h := r.randf_range(0.16, 0.42)
+		var wdt := r.randf_range(0.018, 0.032)
+		var side := Vector3(cos(a), 0, sin(a)) * wdt
+		var lean := Vector3(-sin(a), 0, cos(a)) * r.randf_range(-0.12, 0.12)
+		var shade := r.randf()
+		var v0 := off - side
+		var v1 := off + side
+		var v2 := off + lean + Vector3(0, h, 0)
+		st.set_color(Color(shade, 0, 0))
+		st.set_normal(Vector3.UP)
+		st.set_uv(Vector2(0, 0)); st.add_vertex(v0)
+		st.set_uv(Vector2(1, 0)); st.add_vertex(v1)
+		st.set_uv(Vector2(0.5, 1)); st.add_vertex(v2)
+	return st.commit()
+
+func _build_grass() -> void:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = _grass_mesh()
+	var pts: Array[Transform3D] = []
+	var gr := RandomNumberGenerator.new()
+	gr.seed = 99
+	var tries := 0
+	while pts.size() < 14000 and tries < 60000:
+		tries += 1
+		var x := gr.randf_range(-W + 0.8, W - 0.8)
+		var z := gr.randf_range(-W + 0.8, W - 0.8)
+		# patchy: skip some areas so there are dirt clearings
+		if sin(x * 0.21) * cos(z * 0.17) + sin(x * 0.07 + z * 0.11) < -0.55:
+			continue
+		var ok := true
+		for o in taken:
+			if Vector2(o.x - x, o.z - z).length() < 1.8:
+				ok = false
+				break
+		if ok and abs(x + 6) < 4.6 and abs(z - 2) < 3.2:
+			ok = false   # not inside the shack
+		if not ok:
+			continue
+		var t := Transform3D(Basis(Vector3.UP, gr.randf() * TAU).scaled(Vector3.ONE * gr.randf_range(0.7, 1.3)), Vector3(x, 0, z))
+		pts.append(t)
+	mm.instance_count = pts.size()
+	for i in pts.size():
+		mm.set_instance_transform(i, pts[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var sm := ShaderMaterial.new()
+	var sh := Shader.new()
+	sh.code = GRASS_SHADER
+	sm.shader = sh
+	mmi.material_override = sm
+	add_child(mmi)
 
 func _wall_x(z: float, gx: float) -> void:
 	box((-W + gx - 2) / 2.0, z, gx - 2 + W, 1, 4, M.brick)
 	box((W + gx + 2) / 2.0, z, W - gx - 2, 1, 4, M.brick)
 
 func _build_shack(x: float, z: float) -> void:
-	var wood := _mat(Color(0.5, 0.42, 0.33))
+	var wood: Material = M.wood
 	box(x, z - 2.5, 6.4, 0.4, 2.8, wood)
 	box(x - 1.2, z + 2.5, 3.6, 0.4, 2.8, wood)
 	box(x + 2.6, z + 2.5, 0.8, 0.4, 2.8, wood)
@@ -411,13 +584,25 @@ func _build_shack(x: float, z: float) -> void:
 	box(x + 3, z + 1.65, 0.4, 1.7, 2.8, wood)
 	box(x + 4.3, z - 1.6, 2.2, 0.4, 2.6, wood)
 	box(x + 4.3, z + 1.6, 2.2, 0.4, 2.6, wood)
-	var roof := BoxMesh.new()
-	roof.size = Vector3(7, 0.25, 6)
-	mesh(roof, M.bark, Vector3(x, 2.92, z))
+	for sd in [-1, 1]:
+		var roof := BoxMesh.new()
+		roof.size = Vector3(7.4, 0.14, 3.6)
+		var rm := mesh(roof, M.dark, Vector3(x, 3.45, z + sd * 1.55))
+		rm.rotation.x = sd * 0.42
+	var ridge := BoxMesh.new()
+	ridge.size = Vector3(7.4, 0.2, 0.25)
+	mesh(ridge, M.dark, Vector3(x, 4.15, z))
+	for gx in [-3.0, 3.0]:
+		# gable ends
+		var gm := PrismMesh.new()
+		gm.size = Vector3(5.4, 1.3, 0.3)
+		var g := mesh(gm, M.wood, Vector3(x + gx, 3.45, z))
+		g.rotation.y = PI / 2
 	var lamp := OmniLight3D.new()
 	lamp.light_color = Color(1, 0.66, 0.38)
-	lamp.light_energy = 1.2
-	lamp.omni_range = 7
+	lamp.light_energy = 1.6
+	lamp.omni_range = 8
+	lamp.light_volumetric_fog_energy = 2.0
 	lamp.position = Vector3(x, 2.3, z)
 	lamp.shadow_enabled = true
 	add_child(lamp)
@@ -502,7 +687,7 @@ func _build_ui() -> void:
 	vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vig_mat = ShaderMaterial.new()
 	var sh := Shader.new()
-	sh.code = "shader_type canvas_item; uniform float a = 0.0; void fragment(){ float d = length(UV - 0.5); COLOR = vec4(0.75, 0.02, 0.05, smoothstep(0.3, 0.75, d) * a); }"
+	sh.code = "shader_type canvas_item; uniform float a = 0.0; void fragment(){ float d = length(UV - 0.5); COLOR = vec4(0.75, 0.02, 0.05, smoothstep(0.42, 0.8, d) * a); }"
 	vig_mat.shader = sh
 	vignette.material = vig_mat
 	ui.add_child(vignette)
@@ -1409,7 +1594,7 @@ func _physics_process(dt: float) -> void:
 			heart.play()
 			beat_t = 1.1 - k * 0.7
 		var chased: bool = (killer_peer == 0 and multiplayer.is_server() and killer.state == "chase" and ai_tgt == me) or kd < 8.0
-		vig_mat.set_shader_parameter("a", 0.5 if chased else max(0.0, 1.0 - kd / 24.0) * 0.3)
+		vig_mat.set_shader_parameter("a", 0.32 if chased else max(0.0, 1.0 - kd / 24.0) * 0.18)
 	# --- camera shake (survivor camera)
 	if me and not am_killer:
 		if shake > 0.0:

@@ -53,13 +53,14 @@ func _ready() -> void:
 	add_child(pivot)
 	arm = SpringArm3D.new()
 	arm.spring_length = 3.4
-	arm.margin = 0.2
+	arm.margin = 0.3
 	arm.position = Vector3(0.6, 0, 0)
 	pivot.add_child(arm)
 	arm.add_excluded_object(get_rid())
 	cam = Camera3D.new()
 	cam.fov = 75
 	cam.far = 300
+	cam.near = 0.05
 	arm.add_child(cam)
 	cam.current = true
 
