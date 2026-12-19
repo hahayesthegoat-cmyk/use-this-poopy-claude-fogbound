@@ -2,7 +2,7 @@ extends CharacterBody3D
 ## The killer: patrols gens, chases on sight, commits to lunges you can dodge,
 ## carries downed survivors to a hook, breaks pallets, gets stunned.
 
-const Humanoid = preload("res://scripts/humanoid.gd")
+const CharModel = preload("res://scripts/charmodel.gd")
 
 var main
 var model
@@ -29,33 +29,9 @@ func _ready() -> void:
 	cs.shape = cap
 	cs.position.y = 1.1
 	add_child(cs)
-	model = Humanoid.new()
+	model = CharModel.new()
 	add_child(model)
-	model.build({leg = 1.05, tor = 1.0, arm = 1.0, w = 0.78, hd = 0.42,
-		top = Color(0.14, 0.11, 0.1), pants = Color(0.09, 0.08, 0.08),
-		skin = Color(0.43, 0.35, 0.3), face = Color(0.91, 0.89, 0.82)})
-	# glowing eye slits on the mask
-	var eye_mat := StandardMaterial3D.new()
-	eye_mat.albedo_color = Color(1, 0.1, 0.1)
-	eye_mat.emission_enabled = true
-	eye_mat.emission = Color(1, 0.05, 0.05)
-	eye_mat.emission_energy_multiplier = 4.0
-	for sx in [-0.1, 0.1]:
-		var e := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = Vector3(0.1, 0.05, 0.02)
-		e.mesh = bm
-		e.material_override = eye_mat
-		e.position = Vector3(sx, 0.3, 0.215)
-		model.head.add_child(e)
-	# cleaver
-	var blade := MeshInstance3D.new()
-	var bb := BoxMesh.new()
-	bb.size = Vector3(0.04, 0.55, 0.32)
-	blade.mesh = bb
-	blade.material_override = Humanoid.mat(Color(0.75, 0.75, 0.78), 0.35, 0.8)
-	blade.position = Vector3(0, -1.35, 0.2)
-	model.ra.add_child(blade)
+	model.setup("res://models/killer.glb")
 	# red stain
 	stain = SpotLight3D.new()
 	stain.light_color = Color(1, 0.05, 0.05)
@@ -232,23 +208,24 @@ func stun(secs := 2.5) -> void:
 	t = secs
 	cd = 0.0
 
-func _animate(dt: float) -> void:
+func _animate(_dt: float) -> void:
 	var hv := Vector2(velocity.x, velocity.z).length()
-	model.animate(min(hv, 6.0), dt)
-	model.body.rotation.x += 0.22
 	match state:
-		"lunge":
-			model.ra.rotation.x = -2.7 if t < 0.14 else 0.9
+		"lunge", "recover":
+			if state == "lunge" or cd > 2.0:
+				model.play("swing", 1.6)
+			else:
+				model.play("walk", 0.6)
 		"stun":
-			model.body.rotation.x = -0.3
-			model.la.rotation.x = -2.3
-			model.ra.rotation.x = -2.3
-			model.head.rotation.z = sin(Time.get_ticks_msec() / 120.0) * 0.4
+			model.play("stun", 1.0)
 		"break":
-			var s := sin(Time.get_ticks_msec() / 90.0) * 0.9
-			model.la.rotation.x = -1.4 + s
-			model.ra.rotation.x = -1.4 - s
+			model.play("break", 1.3)
 		"carry", "hooking", "pickup":
-			model.la.rotation.x = -2.2
+			model.play("carry", max(0.3, hv / 3.0))
 		_:
-			model.head.rotation.z = 0.0
+			if hv > 3.9:
+				model.play("run", hv / 4.6)
+			elif hv > 0.3:
+				model.play("walk", hv / 2.6)
+			else:
+				model.play("idle", 1.0)

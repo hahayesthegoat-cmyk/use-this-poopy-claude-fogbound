@@ -19,7 +19,7 @@ func _physics_process(dt: float) -> void:
 	var k = main.killer
 	if log_t >= 1.0:
 		log_t = 0.0
-		print("t=%.0f player=%s hp=%d pos=(%.1f,%.1f) killer=%s kd=%.1f gens_left=%d gen0=%.2f" % [t, p.state, p.hp, p.global_position.x, p.global_position.z, k.state, k.global_position.distance_to(p.global_position), main.gens_left, main.gens[2].prog])
+		print("anims: me=%s killer=%s | " % [p.model.current, k.model.current]);print("t=%.0f player=%s hp=%d pos=(%.1f,%.1f) killer=%s kd=%.1f gens_left=%d gen0=%.2f" % [t, p.state, p.hp, p.global_position.x, p.global_position.z, k.state, k.global_position.distance_to(p.global_position), main.gens_left, main.gens[2].prog])
 	if step == 0 and t > 0.5:
 		step = 1
 		press(KEY_W, true)          # walk forward 2 s
@@ -35,6 +35,6 @@ func _physics_process(dt: float) -> void:
 		k.state = "chase"
 		k.last_seen = p.global_position
 		k.yaw = -PI / 2
-	elif step == 3 and t > 75.0:
+	elif step == 3 and t > 30.0:
 		print("RESULT state=%s hook_stage=%d" % [p.state, p.hook_stage])
 		get_tree().quit()

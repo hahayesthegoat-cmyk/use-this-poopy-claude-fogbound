@@ -1,7 +1,7 @@
 extends CharacterBody3D
 ## The survivor: DbD-style third-person movement over the right shoulder.
 
-const Humanoid = preload("res://scripts/humanoid.gd")
+const CharModel = preload("res://scripts/charmodel.gd")
 
 const WALK := 2.26
 const RUN := 4.0
@@ -40,11 +40,9 @@ func _ready() -> void:
 	cs.shape = cap
 	cs.position.y = 0.85
 	add_child(cs)
-	model = Humanoid.new()
+	model = CharModel.new()
 	add_child(model)
-	model.build({leg = 0.82, tor = 0.68, arm = 0.66, w = 0.5, hd = 0.3,
-		top = Color(0.12, 0.48, 0.48), pants = Color(0.16, 0.2, 0.31),
-		skin = Color(0.85, 0.66, 0.51), face = Color(0.85, 0.66, 0.51)})
+	model.setup("res://models/survivor.glb")
 	# camera rig: pivot at head height, spring arm over the right shoulder
 	pivot = Node3D.new()
 	pivot.top_level = true
@@ -151,47 +149,36 @@ func _do_vault(dt: float) -> void:
 		global_position.y = vault_from.y
 		state = "free"
 
-func _animate(dt: float) -> void:
+func _animate(_dt: float) -> void:
 	var hv := Vector2(velocity.x, velocity.z).length()
 	var facing := Vector2(sin(face), cos(face))
-	var along := facing.dot(Vector2(velocity.x, velocity.z))
-	model.animate(min(hv, 6.0), -dt if along < -0.3 else dt)
-	model.position.y = 0.0
+	var back := facing.dot(Vector2(velocity.x, velocity.z)) < -0.3
+	model.position = Vector3.ZERO
+	model.rotation = Vector3(0, face, 0)
 	match state:
 		"vault":
-			var u := sin(vault_t * PI)
-			model.body.rotation.x = (-0.75 if vault_slide else 0.6) * u
-			model.ll.rotation.x = -1.5 * u
-			model.rl.rotation.x = -1.3 * u
-			model.la.rotation.x = (0.9 if vault_slide else -1.4) * u
+			model.play("slide" if vault_slide else "run", 1.4)
 		"down":
-			model.hip.position.y = 0.35
-			model.hip.rotation.x = 1.35
-			var t := Time.get_ticks_msec() / 200.0
-			model.la.rotation.x = -2.6 + sin(t) * 0.5
-			model.ra.rotation.x = -2.6 - sin(t) * 0.5
+			model.play("crawl", 1.0 if hv > 0.1 else 0.15)
 		"lifted", "carried":
-			model.hip.rotation.x = 1.57
-			var t2 := Time.get_ticks_msec() / 90.0
-			model.la.rotation.x = sin(t2) * 0.6
-			model.ra.rotation.x = -sin(t2) * 0.6
+			# lying across the killer's shoulder
+			model.rotation = Vector3(0, face, PI / 2)
+			model.position = Vector3(0.9, 0, 0).rotated(Vector3.UP, face)
+			model.play("carried", 1.0)
 		"hooked":
-			model.position.y = 0.9
-			var t3 := Time.get_ticks_msec() / 200.0
-			model.la.rotation.x = -2.9 + sin(t3) * 0.2
-			model.ra.rotation.x = -2.9 - sin(t3) * 0.2
+			model.position.y = 0.55
+			model.play("hooked", 1.0)
 		_:
-			if crouching:
-				model.hip.position.y = model.leg_len - 0.4
-				model.body.rotation.x += 0.5
-				model.ll.rotation.x -= 0.8
-				model.rl.rotation.x -= 0.8
-			if hp == 1:
-				model.body.rotation.x += 0.15
 			if main and main.repairing:
-				model.la.rotation.x = -1.2 + sin(Time.get_ticks_msec() / 80.0) * 0.15
-				model.ra.rotation.x = model.la.rotation.x
-				model.body.rotation.x = 0.35
+				model.play("repair", 1.0)
+			elif crouching:
+				model.play("crouch", max(0.2, hv / 1.13) * (-1.0 if back else 1.0))
+			elif hv > 3.0:
+				model.play("run", hv / 4.0 * (-1.0 if back else 1.0))
+			elif hv > 0.25:
+				model.play("walk", hv / 2.26 * (-1.0 if back else 1.0))
+			else:
+				model.play("idle", 1.0)
 
 func _update_camera() -> void:
 	var eye := 1.05 if crouching else 1.45
