@@ -32,6 +32,20 @@ var vault_to := Vector3.ZERO
 var vault_dur := 0.5
 var vault_slide := false
 var drop_t := 0.0          # pulling a pallet down
+# perks
+var perks: Array = []
+var exh := 0.0             # exhaustion seconds left
+var dance_cd := 0.0
+var no_scratch := 0.0
+var dash_t := 0.0
+var dash_dir := Vector3.ZERO
+var heal := 0.0            # Healing Instinct progress (kept)
+var was_run := false
+var invuln := false        # read by the host when hits land
+var resil := false
+
+func has_perk(k: String) -> bool:
+	return perks.has(k)
 var repairing := false
 var opening := false
 var peer_id := 1
@@ -74,6 +88,11 @@ func _unhandled_input(e: InputEvent) -> void:
 		pitch = clamp(pitch + r.y * sens, -0.25, 1.1)
 	if e is InputEventKey and e.pressed and not e.echo:
 		var k: int = e.physical_keycode
+		if k == KEY_E and has_perk("hell") and hp == 1 and state == "free" and exh <= 0.0 and not main.has_interaction():
+			dash_t = 0.5
+			exh = 40.0
+			dash_dir = Vector3(sin(face), 0, cos(face))
+			main.flash("Killers' Hell: DASH!")
 		if (k == KEY_A or k == KEY_D) and state == "carried":
 			var name_ := "A" if k == KEY_A else "D"
 			if name_ != last_ad:
@@ -86,6 +105,12 @@ func key(k: int) -> bool:
 func _physics_process(dt: float) -> void:
 	burst = max(0.0, burst - dt)
 	drop_t = max(0.0, drop_t - dt)
+	exh = max(0.0, exh - dt)
+	dance_cd = max(0.0, dance_cd - dt)
+	no_scratch = max(0.0, no_scratch - dt)
+	dash_t = max(0.0, dash_t - dt)
+	invuln = dash_t > 0.0
+	resil = has_perk("resilience") and hp == 1
 	# only collide when actually walking/crawling (not carried, hooked or vaulting)
 	var solid := state in ["free", "down"]
 	collision_layer = 1 if solid else 0
@@ -99,6 +124,11 @@ func _physics_process(dt: float) -> void:
 	var holding_e: bool = key(KEY_E) and main.has_interaction()
 	sprinting = key(KEY_SHIFT) and input != Vector2.ZERO and state == "free" and not holding_e
 	crouching = key(KEY_C) and not sprinting and state == "free"
+	if has_perk("sburst") and sprinting and not was_run and exh <= 0.0:
+		burst = 3.0
+		exh = 40.0
+		main.flash("Full Sprint!")
+	was_run = sprinting
 	var spd := RUN if sprinting else (CROUCH if crouching else WALK)
 	if burst > 0.0 and state == "free":
 		spd = BURST
@@ -119,6 +149,9 @@ func _physics_process(dt: float) -> void:
 	var acc: float = min(1.0, dt * (16.0 if moving else 20.0))
 	velocity.x = lerp(velocity.x, target.x, acc)
 	velocity.z = lerp(velocity.z, target.z, acc)
+	if dash_t > 0.0 and state == "free":
+		velocity.x = dash_dir.x * 8.5
+		velocity.z = dash_dir.z * 8.5
 	if state == "vault":
 		_do_vault(dt)
 	elif state in ["free", "down"]:
@@ -145,6 +178,16 @@ func start_drop(at: Vector3) -> void:
 	face = atan2(at.x - global_position.x, at.z - global_position.z)
 
 func start_vault(to: Vector3, dur: float, slide: bool) -> void:
+	if resil:
+		dur /= 1.09
+	if dur < 0.5:
+		if has_perk("nimble") and exh <= 0.0:
+			burst = 3.36
+			exh = 60.0
+			main.flash("Nimble! Speed burst!")
+		if has_perk("dance") and dance_cd <= 0.0:
+			no_scratch = 3.36
+			dance_cd = 60.0
 	state = "vault"
 	vault_t = 0.0
 	vault_from = global_position

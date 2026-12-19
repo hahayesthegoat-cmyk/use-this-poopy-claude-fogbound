@@ -22,6 +22,9 @@ var opening := false
 var sprinting := false
 var crouching := false
 var wiggle := 0.0
+var resil := false
+var no_scratch := 0.0
+var invuln := false
 var net_pos := Vector3.ZERO
 var has_pos := false
 
@@ -63,6 +66,9 @@ func net_update(pos: Vector3, f: float, vel: Vector3, anim: String, spd: float, 
 	opening = flags & 2 != 0
 	sprinting = flags & 4 != 0
 	crouching = flags & 8 != 0
+	resil = flags & 16 != 0
+	no_scratch = 1.0 if flags & 32 != 0 else 0.0
+	invuln = flags & 64 != 0
 	wiggle = wig
 	model.play(anim, spd)
 

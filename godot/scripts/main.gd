@@ -99,10 +99,39 @@ var killer_pick: OptionButton
 var start_btn: Button
 var end_lbl: Label
 var heart: AudioStreamPlayer
+const CFG_PATH := "user://fogbound.cfg"
+const PERKS := {
+	"pathways": ["Pathways to Escape", "See pallets and windows within 24 m."],
+	"nimble": ["Nimble", "After a fast vault, sprint at 150% for 3 s. Exhausted 60 s."],
+	"dance": ["Dance of Deception", "After a fast vault, no scratch marks for 3 s. 60 s cooldown."],
+	"resilience": ["Resilience", "While injured, repair and vault 9% faster."],
+	"instinct": ["Healing Instinct", "Hold H while injured and still to heal yourself (32 s)."],
+	"hell": ["2016-2018 Killers' Hell", "While injured, press E to dash, invulnerable 0.5 s. Exhausted 40 s."],
+	"sburst": ["Full Sprint", "When you start sprinting, run at 150% for 3 s. Exhausted 40 s."],
+}
+var cfg := ConfigFile.new()
+var my_perks: Array = []
+var perk_btns := {}
+var perks_btn: Button
+var perks_box: VBoxContainer
+var perks_count: Label
+var settings_box: VBoxContainer
+var loadout_lbl: Label
+var lbl_perks: Label
+var auras: Array = []
+var env: Environment
+var moon: DirectionalLight3D
+var grass_node: MultiMeshInstance3D
+var menu_cam: Camera3D
+var menu_orbit := 0.0
 var thud: AudioStreamPlayer
 
 func _ready() -> void:
 	rng.seed = 7
+	cfg.load(CFG_PATH)
+	for k in cfg.get_value("player", "perks", []):
+		if PERKS.has(k) and my_perks.size() < 4:
+			my_perks.append(k)
 	_environment()
 	nav = NavigationRegion3D.new()
 	var nm := NavigationMesh.new()
@@ -117,6 +146,12 @@ func _ready() -> void:
 	_build_map()
 	nav.bake_navigation_mesh(false)
 	_build_ui()
+	_apply_settings()
+	menu_cam = Camera3D.new()
+	menu_cam.fov = 60
+	add_child(menu_cam)
+	menu_cam.current = true
+	_menu_cam_frame(0.0)
 	_build_audio()
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
@@ -129,6 +164,17 @@ func _ready() -> void:
 		var ts = load("res://tests/shot.gd").new()
 		ts.main = self
 		add_child(ts)
+	elif OS.has_environment("FOGBOUND_MENUSHOT"):
+		_menu_view(OS.get_environment("FOGBOUND_MENUSHOT"))
+		for i in 25:
+			await get_tree().process_frame
+		get_viewport().get_texture().get_image().save_jpg("/tmp/menu_%s.jpg" % OS.get_environment("FOGBOUND_MENUSHOT"), 0.85)
+		get_tree().quit()
+	elif OS.has_environment("FOGBOUND_PERKTEST"):
+		_solo()
+		var tp = load("res://tests/perktest.gd").new()
+		tp.main = self
+		add_child(tp)
 	elif OS.has_environment("FOGBOUND_AUTOTEST"):
 		_solo()
 		var tst = load("res://tests/autotest.gd").new()
@@ -153,7 +199,7 @@ func _ready() -> void:
 
 func _environment() -> void:
 	var we := WorldEnvironment.new()
-	var env := Environment.new()
+	env = Environment.new()
 	var sky := Sky.new()
 	var sm := ProceduralSkyMaterial.new()
 	sm.sky_top_color = Color(0.03, 0.05, 0.1)
@@ -197,7 +243,7 @@ func _environment() -> void:
 	env.adjustment_saturation = 0.95
 	we.environment = env
 	add_child(we)
-	var moon := DirectionalLight3D.new()
+	moon = DirectionalLight3D.new()
 	moon.light_color = Color(0.66, 0.76, 1.0)
 	moon.light_energy = 1.1
 	moon.light_angular_distance = 1.2
@@ -567,6 +613,7 @@ func _build_grass() -> void:
 	sm.shader = sh
 	mmi.material_override = sm
 	add_child(mmi)
+	grass_node = mmi
 
 func _wall_x(z: float, gx: float) -> void:
 	box((-W + gx - 2) / 2.0, z, gx - 2 + W, 1, 4, M.brick)
@@ -736,92 +783,281 @@ func _build_ui() -> void:
 	sc.size = Vector2(160, 160)
 	sc.visible = false
 	ui.add_child(sc)
-	# --- menu: title + main / lobby / end views
+	# perk HUD (bottom right)
+	lbl_perks = _label(16, Color(1, 0.86, 0.45))
+	lbl_perks.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	lbl_perks.position = Vector2(-380, -150)
+	lbl_perks.size = Vector2(360, 140)
+	lbl_perks.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	lbl_perks.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	ui.add_child(lbl_perks)
+	# --- menu over the live map (orbiting camera): main / perks / settings / lobby / end views
 	menu = PanelContainer.new()
 	menu.set_anchors_preset(Control.PRESET_FULL_RECT)
 	var bg := StyleBoxFlat.new()
-	bg.bg_color = Color(0.03, 0.02, 0.03, 0.95)
+	bg.bg_color = Color(0.02, 0.02, 0.03, 0.45)
 	menu.add_theme_stylebox_override("panel", bg)
 	ui.add_child(menu)
-	var center := CenterContainer.new()
-	menu.add_child(center)
+	var hb := HBoxContainer.new()
+	menu.add_child(hb)
+	var side := PanelContainer.new()
+	var sbg := StyleBoxFlat.new()
+	sbg.bg_color = Color(0.02, 0.015, 0.02, 0.86)
+	sbg.border_color = Color(0.6, 0.05, 0.12, 0.8)
+	sbg.border_width_right = 3
+	sbg.content_margin_left = 48
+	sbg.content_margin_right = 48
+	sbg.content_margin_top = 40
+	sbg.content_margin_bottom = 30
+	side.add_theme_stylebox_override("panel", sbg)
+	side.custom_minimum_size = Vector2(620, 0)
+	hb.add_child(side)
 	var vb := VBoxContainer.new()
-	vb.alignment = BoxContainer.ALIGNMENT_CENTER
 	vb.add_theme_constant_override("separation", 12)
-	center.add_child(vb)
-	menu_title = _label(84, Color(0.78, 0.06, 0.18))
+	side.add_child(vb)
+	menu_title = _label(78, Color(0.8, 0.07, 0.18))
 	menu_title.text = "FOGBOUND"
-	menu_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vb.add_child(menu_title)
-	menu_msg = _label(17)
-	menu_msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	menu_msg.text = "SURVIVOR: WASD move · Shift sprint · C crouch · E hold: repair / open gate / unhook · Space: skill checks, drop pallets, vault · A/D: wiggle\nKILLER: WASD move · Left click: lunge · Space: pick up, break pallet, vault window · E: hook · Esc frees the mouse"
+	menu_msg = _label(16, Color(0.7, 0.68, 0.64))
+	menu_msg.text = "Escape the fog. Or don't."
 	vb.add_child(menu_msg)
-	# main view
+	# ---- main view
 	main_box = VBoxContainer.new()
 	main_box.add_theme_constant_override("separation", 10)
 	vb.add_child(main_box)
+	var nl := _label(15, Color(0.7, 0.68, 0.64))
+	nl.text = "NAME"
+	main_box.add_child(nl)
 	name_edit = LineEdit.new()
 	name_edit.placeholder_text = "Your name"
-	name_edit.text = "Survivor%d" % (randi() % 900 + 100)
-	name_edit.custom_minimum_size = Vector2(420, 44)
+	name_edit.text = cfg.get_value("player", "name", "Survivor%d" % (randi() % 900 + 100))
+	name_edit.custom_minimum_size = Vector2(500, 44)
 	name_edit.add_theme_font_size_override("font_size", 20)
+	name_edit.text_changed.connect(func(t): cfg.set_value("player", "name", t); _save_cfg())
 	main_box.add_child(name_edit)
-	var row1 := HBoxContainer.new()
-	row1.add_theme_constant_override("separation", 10)
-	row1.add_child(_button("PLAY SOLO", _solo))
-	row1.add_child(_button("HOST GAME", _host))
-	main_box.add_child(row1)
+	main_box.add_child(_menu_button("PLAY SOLO", _solo))
+	main_box.add_child(_menu_button("HOST GAME", _host))
 	var row2 := HBoxContainer.new()
 	row2.add_theme_constant_override("separation", 10)
 	ip_edit = LineEdit.new()
 	ip_edit.placeholder_text = "Host's IP address"
-	ip_edit.custom_minimum_size = Vector2(260, 50)
+	ip_edit.text = cfg.get_value("player", "last_ip", "")
+	ip_edit.custom_minimum_size = Vector2(290, 54)
 	ip_edit.add_theme_font_size_override("font_size", 20)
 	row2.add_child(ip_edit)
-	row2.add_child(_button("JOIN", _join))
+	var jb := _button("JOIN GAME", _join, 24)
+	jb.custom_minimum_size = Vector2(200, 54)
+	row2.add_child(jb)
 	main_box.add_child(row2)
+	perks_btn = _menu_button("PERKS", func(): _menu_view("perks"))
+	main_box.add_child(perks_btn)
+	main_box.add_child(_menu_button("SETTINGS", func(): _menu_view("settings")))
+	main_box.add_child(_menu_button("QUIT", func(): get_tree().quit()))
+	loadout_lbl = _label(16, Color(1, 0.86, 0.45))
+	main_box.add_child(loadout_lbl)
 	var ips := []
-	for a in IP.get_local_addresses():
-		if a.count(".") == 3 and not a.begins_with("127.") and not a.begins_with("169.254"):
-			ips.append(a)
-	var tip := _label(15, Color(0.7, 0.68, 0.64))
-	tip.text = "Hosting uses UDP port %d. Over the internet: everyone installs the same free VPN app\n(Tailscale or Radmin VPN) and friends join with the host's VPN IP, or the host forwards the port.\nYour IPs on this PC: %s" % [PORT, ", ".join(ips) if ips.size() else "none found"]
-	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	for ad in IP.get_local_addresses():
+		if ad.count(".") == 3 and not ad.begins_with("127.") and not ad.begins_with("169.254"):
+			ips.append(ad)
+	var tip := _label(14, Color(0.6, 0.58, 0.55))
+	tip.text = "Hosting uses UDP port %d. Over the internet, everyone uses the same VPN app\n(Tailscale or Radmin VPN) and joins the host's VPN IP, or the host forwards the port.\nYour IPs on this PC: %s" % [PORT, ", ".join(ips) if ips.size() else "none found"]
 	main_box.add_child(tip)
-	# lobby view
+	# ---- perks view
+	perks_box = VBoxContainer.new()
+	perks_box.add_theme_constant_override("separation", 8)
+	perks_box.visible = false
+	vb.add_child(perks_box)
+	perks_count = _label(22, Color(1, 0.86, 0.45))
+	perks_box.add_child(perks_count)
+	for k in PERKS:
+		var pb := Button.new()
+		pb.toggle_mode = true
+		pb.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		pb.text = "%s\n%s" % [PERKS[k][0], PERKS[k][1]]
+		pb.add_theme_font_size_override("font_size", 15)
+		pb.custom_minimum_size = Vector2(520, 62)
+		pb.button_pressed = my_perks.has(k)
+		pb.toggled.connect(_on_perk_toggled.bind(k, pb))
+		perks_box.add_child(pb)
+		perk_btns[k] = pb
+	perks_box.add_child(_menu_button("BACK", func(): _menu_view("main")))
+	# ---- settings view
+	settings_box = VBoxContainer.new()
+	settings_box.add_theme_constant_override("separation", 10)
+	settings_box.visible = false
+	vb.add_child(settings_box)
+	var sl := _label(18)
+	sl.text = "Mouse sensitivity"
+	settings_box.add_child(sl)
+	var sens := HSlider.new()
+	sens.min_value = 0.0006
+	sens.max_value = 0.006
+	sens.step = 0.0001
+	sens.value = cfg.get_value("settings", "sens", 0.0025)
+	sens.custom_minimum_size = Vector2(500, 30)
+	sens.value_changed.connect(func(v): cfg.set_value("settings", "sens", v); _save_cfg())
+	settings_box.add_child(sens)
+	settings_box.add_child(_check("Grass", "grass", true))
+	settings_box.add_child(_check("Volumetric fog (pretty, costs FPS)", "vfog", true))
+	settings_box.add_child(_check("Soft shadows + ambient occlusion", "fx", true))
+	settings_box.add_child(_check("Fullscreen", "fullscreen", false))
+	var ctl := _label(15, Color(0.78, 0.76, 0.72))
+	ctl.text = "SURVIVOR: WASD move · Shift sprint · C crouch · Hold E repair / open gate / unhook\nSpace: skill checks, drop pallets, vault · A/D: wiggle · H: Healing Instinct · E: dash (Killers' Hell)\nKILLER: WASD · Left click lunge · Space pick up / break pallet / vault · E hook\nEsc frees the mouse"
+	settings_box.add_child(ctl)
+	settings_box.add_child(_menu_button("BACK", func(): _menu_view("main")))
+	# ---- lobby view
 	lobby_box = VBoxContainer.new()
 	lobby_box.add_theme_constant_override("separation", 10)
 	lobby_box.visible = false
 	vb.add_child(lobby_box)
 	lobby_list = _label(22, Color(0.75, 0.95, 1.0))
-	lobby_list.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lobby_box.add_child(lobby_list)
 	var krow := HBoxContainer.new()
-	krow.alignment = BoxContainer.ALIGNMENT_CENTER
 	var kl := _label(20)
 	kl.text = "Killer: "
 	krow.add_child(kl)
 	killer_pick = OptionButton.new()
 	killer_pick.add_theme_font_size_override("font_size", 20)
-	killer_pick.custom_minimum_size = Vector2(260, 44)
+	killer_pick.custom_minimum_size = Vector2(300, 44)
 	killer_pick.item_selected.connect(_on_killer_pick)
 	krow.add_child(killer_pick)
 	lobby_box.add_child(krow)
-	start_btn = _button("START MATCH", _on_start, 26)
+	start_btn = _menu_button("START MATCH", _on_start)
 	lobby_box.add_child(start_btn)
-	lobby_box.add_child(_button("LEAVE", _leave))
-	# end view
+	lobby_box.add_child(_menu_button("PERKS", func(): _menu_view("perks")))
+	lobby_box.add_child(_menu_button("LEAVE", _leave))
+	# ---- end view
 	end_box = VBoxContainer.new()
 	end_box.visible = false
 	vb.add_child(end_box)
 	end_lbl = _label(20)
-	end_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	end_box.add_child(end_lbl)
-	end_box.add_child(_button("BACK TO MENU", _leave, 24))
+	end_box.add_child(_menu_button("BACK TO MENU", _leave))
 	status_lbl = _label(18, Color(1, 0.7, 0.4))
-	status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vb.add_child(status_lbl)
+	_refresh_perks()
+
+func _menu_button(text: String, cb: Callable) -> Button:
+	var b := _button(text, cb, 24)
+	b.custom_minimum_size = Vector2(500, 54)
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	return b
+
+func _check(text: String, key: String, def: bool) -> CheckBox:
+	var c := CheckBox.new()
+	c.text = text
+	c.add_theme_font_size_override("font_size", 18)
+	c.button_pressed = cfg.get_value("settings", key, def)
+	c.toggled.connect(func(on): cfg.set_value("settings", key, on); _save_cfg(); _apply_settings())
+	return c
+
+var menu_from := "main"
+func _menu_view(v: String) -> void:
+	if v == "perks" or v == "settings":
+		menu_from = "lobby" if lobby_box.visible else "main"
+	elif v == "main" and menu_from == "lobby":
+		v = "lobby"
+		menu_from = "main"
+	main_box.visible = v == "main"
+	perks_box.visible = v == "perks"
+	settings_box.visible = v == "settings"
+	lobby_box.visible = v == "lobby"
+	end_box.visible = v == "end"
+	_refresh_perks()
+
+func _on_perk_toggled(on: bool, k: String, b: Button) -> void:
+	if on and not my_perks.has(k):
+		if my_perks.size() >= 4:
+			b.set_pressed_no_signal(false)
+			_status("You can only bring 4 perks.")
+			return
+		my_perks.append(k)
+	elif not on:
+		my_perks.erase(k)
+	_status("")
+	cfg.set_value("player", "perks", my_perks)
+	_save_cfg()
+	_refresh_perks()
+
+func _refresh_perks() -> void:
+	perks_count.text = "PERKS: %d / 4 picked" % my_perks.size()
+	for k in perk_btns:
+		var b: Button = perk_btns[k]
+		b.set_pressed_no_signal(my_perks.has(k))
+		b.modulate = Color(1, 0.88, 0.5) if my_perks.has(k) else Color(1, 1, 1)
+	var names := []
+	for k in my_perks:
+		names.append(PERKS[k][0])
+	loadout_lbl.text = "Loadout: " + (", ".join(names) if names.size() else "no perks (pick some in PERKS)")
+	perks_btn.text = "PERKS (%d/4)" % my_perks.size()
+
+func _save_cfg() -> void:
+	cfg.save(CFG_PATH)
+
+func _apply_settings() -> void:
+	if grass_node:
+		grass_node.visible = cfg.get_value("settings", "grass", true)
+	if env:
+		env.volumetric_fog_enabled = cfg.get_value("settings", "vfog", true)
+		var fx: bool = cfg.get_value("settings", "fx", true)
+		env.ssao_enabled = fx
+		env.ssil_enabled = fx
+	if moon:
+		moon.light_angular_distance = 1.2 if cfg.get_value("settings", "fx", true) else 0.0
+	if not OS.has_environment("FOGBOUND_SHOT") and DisplayServer.get_name() != "headless":
+		var fs: bool = cfg.get_value("settings", "fullscreen", false)
+		var want := DisplayServer.WINDOW_MODE_FULLSCREEN if fs else DisplayServer.WINDOW_MODE_WINDOWED
+		if DisplayServer.window_get_mode() != want and (fs or DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN):
+			DisplayServer.window_set_mode(want)
+
+## Yellow see-through outlines on pallets and windows (Pathways to Escape).
+func _build_auras() -> void:
+	var am := StandardMaterial3D.new()
+	am.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	am.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	am.no_depth_test = true
+	am.albedo_color = Color(1, 0.82, 0.25, 0.22)
+	am.cull_mode = BaseMaterial3D.CULL_DISABLED
+	for p in pallets:
+		var bm := BoxMesh.new()
+		bm.size = Vector3(2.5, 1.5, 0.35)
+		var mi := mesh(bm, am, Vector3(0, 0.75, 0), p.root)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		auras.append([mi, p])
+	for w in windows:
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.6, 1.2, 2.0) if w.rot == 1 else Vector3(2.0, 1.2, 0.6)
+		var mi := mesh(bm, am, Vector3(w.x, 1.5, w.z))
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		auras.append([mi, null])
+
+func _perk_frame() -> void:
+	if me == null or am_killer:
+		lbl_perks.text = ""
+		return
+	for a in auras:
+		var mi: MeshInstance3D = a[0]
+		mi.visible = me.has_perk("pathways") and (a[1] == null or a[1].state != "broken") and mi.global_position.distance_to(me.global_position) < 24.0
+	var lines := []
+	for k in me.perks:
+		var st := ""
+		match k:
+			"pathways": st = "Active"
+			"nimble": st = "Exhausted %ds" % ceil(me.exh) if me.exh > 0 else "Ready (fast vault)"
+			"dance": st = "No scratch marks!" if me.no_scratch > 0 else ("Cooldown %ds" % ceil(me.dance_cd) if me.dance_cd > 0 else "Ready (fast vault)")
+			"resilience": st = "Active" if me.hp == 1 else "Needs injured"
+			"instinct": st = ("Hold H  %d%%" % int(me.heal * 100)) if me.hp == 1 else "Healthy"
+			"hell": st = "Exhausted %ds" % ceil(me.exh) if me.exh > 0 else ("E to dash" if me.hp == 1 else "Needs injured")
+			"sburst": st = "Exhausted %ds" % ceil(me.exh) if me.exh > 0 else "Ready (Shift)"
+		lines.append("%s  ·  %s" % [PERKS[k][0], st])
+	lbl_perks.text = "\n".join(lines)
+
+func _menu_cam_frame(dt: float) -> void:
+	if menu_cam == null or me != null:
+		return
+	menu_orbit += dt * 0.05
+	menu_cam.position = Vector3(cos(menu_orbit) * 24.0, 9.0, sin(menu_orbit) * 24.0 + 4.0)
+	menu_cam.look_at(Vector3(-4, 1.5, 4))
 
 func _status(s: String) -> void:
 	status_lbl.text = s
@@ -855,6 +1091,8 @@ func _host() -> void:
 func _join() -> void:
 	my_name = name_edit.text.strip_edges() if name_edit.text.strip_edges() != "" else "Survivor"
 	var ip := ip_edit.text.strip_edges()
+	cfg.set_value("player", "last_ip", ip)
+	_save_cfg()
 	if ip == "":
 		_status("Type the host's IP address first.")
 		return
@@ -899,16 +1137,14 @@ func _leave() -> void:
 	get_tree().reload_current_scene()
 
 func _show_lobby() -> void:
-	main_box.visible = false
-	lobby_box.visible = true
-	end_box.visible = false
+	menu_from = "main"
+	_menu_view("lobby")
 
 func _show_end(title: String, text: String) -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	menu.visible = true
-	main_box.visible = false
-	lobby_box.visible = false
-	end_box.visible = true
+	menu_from = "main"
+	_menu_view("end")
 	menu_title.text = title
 	end_lbl.text = text
 
@@ -983,6 +1219,8 @@ func begin_game(p: Dictionary, k: int) -> void:
 			node.main = self
 			node.peer_id = id
 			node.position = pos
+			node.perks = my_perks.duplicate()
+			node.sens = cfg.get_value("settings", "sens", 0.0025)
 			add_child(node)
 			me = node
 		else:
@@ -1002,6 +1240,7 @@ func begin_game(p: Dictionary, k: int) -> void:
 		killer = KillerPlayerScript.new()
 		killer.main = self
 		killer.position = kpos
+		killer.sens = cfg.get_value("settings", "sens", 0.0025)
 		add_child(killer)
 		me = killer
 		crosshair.visible = true
@@ -1012,6 +1251,8 @@ func begin_game(p: Dictionary, k: int) -> void:
 		killer.global_position = kpos
 	menu.visible = false
 	running = true
+	if me and not am_killer and me.has_perk("pathways"):
+		_build_auras()
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if am_killer:
 		flash("You are the KILLER. Hunt them down.")
@@ -1037,7 +1278,8 @@ func msg_to(n, text: String) -> void:
 # ---------------------------------------------------------------- sync
 
 func _flags(n) -> int:
-	return (1 if n.repairing else 0) | (2 if n.opening else 0) | (4 if n.sprinting else 0) | (8 if n.crouching else 0)
+	return (1 if n.repairing else 0) | (2 if n.opening else 0) | (4 if n.sprinting else 0) | (8 if n.crouching else 0) \
+		| (16 if n.resil else 0) | (32 if n.no_scratch > 0.0 else 0) | (64 if n.invuln else 0)
 
 func _send_states() -> void:
 	if me and not am_killer and me.model.anim:
@@ -1104,6 +1346,8 @@ func apply_hit(n) -> void:
 		return
 	if n == me and god:
 		return
+	if n.invuln:
+		return   # Killers' Hell dash
 	var hp: int = n.hp - 1
 	_noise(n.global_position, 0.9)
 	if hp <= 0:
@@ -1204,6 +1448,13 @@ func req_escape() -> void:
 	if multiplayer.is_server() and n and n.state in ["free", "vault", "escaping"]:
 		set_surv(n, "escaped")
 		announce.rpc("%s escaped!" % players.get(n.peer_id, {name = "A survivor"}).name)
+
+@rpc("any_peer", "call_local", "reliable")
+func req_heal() -> void:
+	var n = surv.get(_sender())
+	if multiplayer.is_server() and n and n.state == "free" and n.hp == 1:
+		set_surv(n, "free", 2)
+		msg_to(n, "Healing Instinct: you healed yourself!")
 
 @rpc("any_peer", "call_local", "reliable")
 func req_hit(id: int) -> void:
@@ -1539,9 +1790,13 @@ func noise_at(pos: Vector3, _kind: String) -> void:
 
 # ---------------------------------------------------------------- frame
 
+func _process(dt: float) -> void:
+	_menu_cam_frame(dt)
+
 func _physics_process(dt: float) -> void:
 	if not running:
 		return
+	_perk_frame()
 	var hint := ""
 	bar.visible = false
 	# --- my survivor
@@ -1639,6 +1894,14 @@ func _survivor_frame(dt: float) -> String:
 			unhook_t = 0.0
 		bar.visible = true
 		bar.value = unhook_t
+	elif me.has_perk("instinct") and me.hp == 1 and me.state == "free" and Input.is_physical_key_pressed(KEY_H) and not me.moving:
+		hint = "Healing yourself..."
+		me.heal += dt / 32.0
+		bar.visible = true
+		bar.value = me.heal
+		if me.heal >= 1.0:
+			me.heal = 0.0
+			req_heal.rpc_id(1)
 	elif g:
 		hint = "Repairing..." if e else "Hold E to repair"
 		if e:
@@ -1693,7 +1956,7 @@ func _host_frame(dt: float) -> void:
 			for i in gens.size():
 				var g = gens[i]
 				if not g.done and g.pos.distance_to(n.global_position) < 2.2:
-					g.prog += dt / 40.0
+					g.prog += dt / 40.0 * (1.09 if n.resil else 1.0)
 					if g.prog >= 1.0:
 						g.done = true
 						gens_left -= 1
@@ -1795,7 +2058,7 @@ func _scratch_frame(dt: float) -> void:
 	if scratch_t <= 0.0:
 		scratch_t = 0.18
 		for n in surv.values():
-			if n.state == "free" and n.sprinting:
+			if n.state == "free" and n.sprinting and n.no_scratch <= 0.0:
 				var m := MeshInstance3D.new()
 				var pm := PlaneMesh.new()
 				pm.size = Vector2(0.6, 0.18)
