@@ -807,7 +807,7 @@ func _build_ui() -> void:
 	sbg.border_width_right = 3
 	sbg.content_margin_left = 48
 	sbg.content_margin_right = 48
-	sbg.content_margin_top = 40
+	sbg.content_margin_top = 24
 	sbg.content_margin_bottom = 30
 	side.add_theme_stylebox_override("panel", sbg)
 	side.custom_minimum_size = Vector2(620, 0)
@@ -815,7 +815,7 @@ func _build_ui() -> void:
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 12)
 	side.add_child(vb)
-	menu_title = _label(78, Color(0.8, 0.07, 0.18))
+	menu_title = _label(70, Color(0.8, 0.07, 0.18))
 	menu_title.text = "FOGBOUND"
 	vb.add_child(menu_title)
 	menu_msg = _label(16, Color(0.7, 0.68, 0.64))
@@ -823,11 +823,8 @@ func _build_ui() -> void:
 	vb.add_child(menu_msg)
 	# ---- main view
 	main_box = VBoxContainer.new()
-	main_box.add_theme_constant_override("separation", 10)
+	main_box.add_theme_constant_override("separation", 8)
 	vb.add_child(main_box)
-	var nl := _label(15, Color(0.7, 0.68, 0.64))
-	nl.text = "NAME"
-	main_box.add_child(nl)
 	name_edit = LineEdit.new()
 	name_edit.placeholder_text = "Your name"
 	name_edit.text = cfg.get_value("player", "name", "Survivor%d" % (randi() % 900 + 100))
@@ -842,11 +839,11 @@ func _build_ui() -> void:
 	ip_edit = LineEdit.new()
 	ip_edit.placeholder_text = "Host's IP address"
 	ip_edit.text = cfg.get_value("player", "last_ip", "")
-	ip_edit.custom_minimum_size = Vector2(290, 54)
+	ip_edit.custom_minimum_size = Vector2(290, 48)
 	ip_edit.add_theme_font_size_override("font_size", 20)
 	row2.add_child(ip_edit)
 	var jb := _button("JOIN GAME", _join, 24)
-	jb.custom_minimum_size = Vector2(200, 54)
+	jb.custom_minimum_size = Vector2(200, 48)
 	row2.add_child(jb)
 	main_box.add_child(row2)
 	perks_btn = _menu_button("PERKS", func(): _menu_view("perks"))
@@ -859,12 +856,12 @@ func _build_ui() -> void:
 	for ad in IP.get_local_addresses():
 		if ad.count(".") == 3 and not ad.begins_with("127.") and not ad.begins_with("169.254"):
 			ips.append(ad)
-	var tip := _label(14, Color(0.6, 0.58, 0.55))
+	var tip := _label(13, Color(0.6, 0.58, 0.55))
 	tip.text = "Hosting uses UDP port %d. Over the internet, everyone uses the same VPN app\n(Tailscale or Radmin VPN) and joins the host's VPN IP, or the host forwards the port.\nYour IPs on this PC: %s" % [PORT, ", ".join(ips) if ips.size() else "none found"]
 	main_box.add_child(tip)
 	# ---- perks view
 	perks_box = VBoxContainer.new()
-	perks_box.add_theme_constant_override("separation", 8)
+	perks_box.add_theme_constant_override("separation", 6)
 	perks_box.visible = false
 	vb.add_child(perks_box)
 	perks_count = _label(22, Color(1, 0.86, 0.45))
@@ -874,8 +871,8 @@ func _build_ui() -> void:
 		pb.toggle_mode = true
 		pb.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		pb.text = "%s\n%s" % [PERKS[k][0], PERKS[k][1]]
-		pb.add_theme_font_size_override("font_size", 15)
-		pb.custom_minimum_size = Vector2(520, 62)
+		pb.add_theme_font_size_override("font_size", 14)
+		pb.custom_minimum_size = Vector2(520, 54)
 		pb.button_pressed = my_perks.has(k)
 		pb.toggled.connect(_on_perk_toggled.bind(k, pb))
 		perks_box.add_child(pb)
@@ -939,7 +936,7 @@ func _build_ui() -> void:
 
 func _menu_button(text: String, cb: Callable) -> Button:
 	var b := _button(text, cb, 24)
-	b.custom_minimum_size = Vector2(500, 54)
+	b.custom_minimum_size = Vector2(500, 48)
 	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	return b
 
@@ -1056,8 +1053,8 @@ func _menu_cam_frame(dt: float) -> void:
 	if menu_cam == null or me != null:
 		return
 	menu_orbit += dt * 0.05
-	menu_cam.position = Vector3(cos(menu_orbit) * 24.0, 9.0, sin(menu_orbit) * 24.0 + 4.0)
-	menu_cam.look_at(Vector3(-4, 1.5, 4))
+	menu_cam.position = Vector3(cos(menu_orbit) * 30.0, 16.0, sin(menu_orbit) * 30.0)
+	menu_cam.look_at(Vector3(0, 0, 0))
 
 func _status(s: String) -> void:
 	status_lbl.text = s
