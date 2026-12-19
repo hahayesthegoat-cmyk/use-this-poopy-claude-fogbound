@@ -4,7 +4,19 @@ A 3D asymmetric horror survival game in the style of Dead by Daylight, made by e
 
 Repair generators, loop the killer with pallets and windows, hide in lockers, open chests, pick perks, and escape through the exit gates, with 3 bot teammates, 6 maps and 3 killer difficulties.
 
-## Download (Windows)
+## Fogbound (Godot) — multiplayer
+
+The Godot version (`godot/`) is the new main version. Download it from **Releases** (latest `godot-build-N`).
+
+**Play together (up to 5 players):** one player clicks **HOST GAME**, everyone else types the host's IP and clicks **JOIN**.
+The host picks the killer: the **AI killer**, or one of the players. Then **START MATCH**.
+
+Connecting over the internet: everyone installs the same free VPN app (**Tailscale** or **Radmin VPN**) and joins with the host's VPN IP.
+Or the host forwards **UDP port 24565** on their router and shares their public IP.
+
+Killer controls: WASD · left click lunge · Space pick up / break pallet / vault window · E hook.
+
+## Download the browser version (Windows)
 
 1. Open the **Actions** tab, click the latest **Build Windows exe** run, and download **Fogbound-windows** from Artifacts.
 2. Unzip it. `Fogbound-x.y.z-portable.exe` runs without installing; `Fogbound-x.y.z-setup.exe` installs it.

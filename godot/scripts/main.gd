@@ -1,11 +1,16 @@
 extends Node3D
-## Fogbound: builds the Fogwood map, UI and game rules.
+## Fogbound: map, lobby + multiplayer, UI and game rules.
+## The host is authoritative for the world (gens, gates, pallets, hits, carrying, hooks);
+## each player moves their own character and sends it to everyone 20 times a second.
 
 const PlayerScript = preload("res://scripts/player.gd")
 const KillerScript = preload("res://scripts/killer.gd")
-const Humanoid = preload("res://scripts/humanoid.gd")
+const KillerPlayerScript = preload("res://scripts/killer_player.gd")
+const PuppetScript = preload("res://scripts/puppet.gd")
 const SkillCheck = preload("res://scripts/skillcheck.gd")
 
+const PORT := 24565
+const MAX_CLIENTS := 4
 const W := 40.0
 const GYMS := [[-25, -25], [20, -20], [-22, 16], [24, 22], [0, -12], [-6, 24], [31, 0], [-31, -2]]
 const GENS := [[-14, -30], [30, -32], [-30, 30], [33, 12], [8, 4]]
@@ -35,31 +40,47 @@ class Gate:
 	var prog := 0.0
 	var open := false
 
+
 var rng := RandomNumberGenerator.new()
 var nav: NavigationRegion3D
-var player
-var killer
 var pallets: Array = []
 var gens: Array = []
 var gates: Array = []
 var hooks: Array = []
 var windows: Array = []
 var taken: Array = []
-var gens_left := 4
+
+# --- match / network state
+var players := {}          # peer id -> {name}
+var killer_peer := 0       # 0 = AI killer, otherwise the peer playing the killer
+var my_name := "Survivor"
 var running := false
+var game_over := false
 var god := false
-var repairing := false
-var hook_timer := 0.0
+var surv := {}             # peer id -> survivor node (my PlayerScript or a puppet)
+var me                     # my controller: survivor player or killer player
+var am_killer := false
+var killer                 # AI killer (host), my killer, or a puppet
+var gens_left := 4
+var hook_t := {}           # host: peer id -> seconds left on the hook
+var ai_tgt = null
+var unhook_t := 0.0
+var send_t := 0.0
+var world_t := 0.0
+var scratch_t := 0.0
+var scratches: Array = []
 var flash_t := 0.0
 var beat_t := 0.0
 var shake := 0.0
 
-# UI
+# --- UI
 var ui: CanvasLayer
 var lbl_gens: Label
 var lbl_hp: Label
+var lbl_team: Label
 var lbl_hint: Label
 var lbl_flash: Label
+var crosshair: Label
 var bar: ProgressBar
 var sc
 var vignette: ColorRect
@@ -67,8 +88,16 @@ var vig_mat: ShaderMaterial
 var menu: PanelContainer
 var menu_title: Label
 var menu_msg: Label
-var menu_btn: Button
-# audio
+var main_box: VBoxContainer
+var lobby_box: VBoxContainer
+var end_box: VBoxContainer
+var name_edit: LineEdit
+var ip_edit: LineEdit
+var status_lbl: Label
+var lobby_list: Label
+var killer_pick: OptionButton
+var start_btn: Button
+var end_lbl: Label
 var heart: AudioStreamPlayer
 var thud: AudioStreamPlayer
 
@@ -80,21 +109,40 @@ func _ready() -> void:
 	nm.geometry_parsed_geometry_type = NavigationMesh.PARSED_GEOMETRY_STATIC_COLLIDERS
 	nm.agent_radius = 0.5
 	nm.agent_height = 2.0
-	nm.agent_max_climb = 0.3
+	nm.agent_max_climb = 0.25
 	nm.cell_size = 0.25
 	nm.cell_height = 0.25
 	nav.navigation_mesh = nm
 	add_child(nav)
 	_build_map()
 	nav.bake_navigation_mesh(false)
-	_spawn_actors()
 	_build_ui()
 	_build_audio()
+	multiplayer.peer_connected.connect(_on_peer_connected)
+	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	multiplayer.connected_to_server.connect(_on_connected)
+	multiplayer.connection_failed.connect(func(): _status("Couldn't connect. Check the IP, and that the host is hosting."))
+	multiplayer.server_disconnected.connect(_on_server_gone)
+	# automated tests
 	if OS.has_environment("FOGBOUND_AUTOTEST"):
-		_start()
+		_solo()
 		var tst = load("res://tests/autotest.gd").new()
 		tst.main = self
 		add_child(tst)
+	elif OS.has_environment("FOGBOUND_HOST"):
+		name_edit.text = "Host"
+		_host()
+		var tst2 = load("res://tests/nettest.gd").new()
+		tst2.main = self
+		add_child(tst2)
+	elif OS.has_environment("FOGBOUND_JOIN"):
+		name_edit.text = "Client"
+		ip_edit.text = OS.get_environment("FOGBOUND_JOIN")
+		_join()
+		var tst3 = load("res://tests/nettest.gd").new()
+		tst3.main = self
+		add_child(tst3)
+
 
 # ---------------------------------------------------------------- world
 
@@ -426,17 +474,6 @@ func _plank(parent: Node3D, size: Vector3, pos: Vector3, m: Material) -> MeshIns
 	bm.size = size
 	return mesh(bm, m, pos, parent)
 
-func _spawn_actors() -> void:
-	player = PlayerScript.new()
-	player.main = self
-	player.position = Vector3(-6, 0.1, 32)
-	add_child(player)
-	killer = KillerScript.new()
-	killer.main = self
-	killer.position = Vector3(0, 0.1, -34)
-	add_child(killer)
-
-# ---------------------------------------------------------------- UI
 
 func _label(size: int, col := Color(0.91, 0.89, 0.85)) -> Label:
 	var l := Label.new()
@@ -446,18 +483,28 @@ func _label(size: int, col := Color(0.91, 0.89, 0.85)) -> Label:
 	l.add_theme_constant_override("shadow_offset_y", 2)
 	return l
 
+
+# ---------------------------------------------------------------- UI
+
+func _button(text: String, cb: Callable, size := 22) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.add_theme_font_size_override("font_size", size)
+	b.custom_minimum_size = Vector2(200, 50)
+	b.pressed.connect(cb)
+	return b
+
 func _build_ui() -> void:
 	ui = CanvasLayer.new()
 	add_child(ui)
 	vignette = ColorRect.new()
 	vignette.set_anchors_preset(Control.PRESET_FULL_RECT)
 	vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var sm := ShaderMaterial.new()
+	vig_mat = ShaderMaterial.new()
 	var sh := Shader.new()
 	sh.code = "shader_type canvas_item; uniform float a = 0.0; void fragment(){ float d = length(UV - 0.5); COLOR = vec4(0.75, 0.02, 0.05, smoothstep(0.3, 0.75, d) * a); }"
-	sm.shader = sh
-	vignette.material = sm
-	vig_mat = sm
+	vig_mat.shader = sh
+	vignette.material = vig_mat
 	ui.add_child(vignette)
 	var tl := VBoxContainer.new()
 	tl.position = Vector2(18, 12)
@@ -466,18 +513,30 @@ func _build_ui() -> void:
 	lbl_hp = _label(18)
 	tl.add_child(lbl_gens)
 	tl.add_child(lbl_hp)
+	lbl_team = _label(17, Color(0.75, 0.95, 1.0))
+	lbl_team.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	lbl_team.position = Vector2(-340, 12)
+	lbl_team.size = Vector2(320, 200)
+	lbl_team.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	ui.add_child(lbl_team)
 	lbl_hint = _label(20)
 	lbl_hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	lbl_hint.position = Vector2(-300, -110)
-	lbl_hint.size = Vector2(600, 30)
+	lbl_hint.position = Vector2(-350, -110)
+	lbl_hint.size = Vector2(700, 30)
 	lbl_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	ui.add_child(lbl_hint)
 	lbl_flash = _label(26, Color(1, 0.9, 0.6))
 	lbl_flash.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	lbl_flash.position = Vector2(-400, 70)
-	lbl_flash.size = Vector2(800, 40)
+	lbl_flash.position = Vector2(-450, 70)
+	lbl_flash.size = Vector2(900, 40)
 	lbl_flash.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	ui.add_child(lbl_flash)
+	crosshair = _label(26, Color(1, 1, 1, 0.7))
+	crosshair.text = "+"
+	crosshair.set_anchors_preset(Control.PRESET_CENTER)
+	crosshair.position = Vector2(-8, -18)
+	crosshair.visible = false
+	ui.add_child(crosshair)
 	bar = ProgressBar.new()
 	bar.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	bar.position = Vector2(-150, -75)
@@ -492,55 +551,560 @@ func _build_ui() -> void:
 	sc.size = Vector2(160, 160)
 	sc.visible = false
 	ui.add_child(sc)
-	# start / end menu
+	# --- menu: title + main / lobby / end views
 	menu = PanelContainer.new()
 	menu.set_anchors_preset(Control.PRESET_FULL_RECT)
 	var bg := StyleBoxFlat.new()
-	bg.bg_color = Color(0.03, 0.02, 0.03, 0.94)
+	bg.bg_color = Color(0.03, 0.02, 0.03, 0.95)
 	menu.add_theme_stylebox_override("panel", bg)
 	ui.add_child(menu)
 	var center := CenterContainer.new()
 	menu.add_child(center)
 	var vb := VBoxContainer.new()
 	vb.alignment = BoxContainer.ALIGNMENT_CENTER
-	vb.add_theme_constant_override("separation", 14)
+	vb.add_theme_constant_override("separation", 12)
 	center.add_child(vb)
 	menu_title = _label(84, Color(0.78, 0.06, 0.18))
 	menu_title.text = "FOGBOUND"
 	menu_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vb.add_child(menu_title)
-	menu_msg = _label(18)
-	menu_msg.text = "Repair 4 generators, open an exit gate and get out.\n\nWASD move · Shift sprint · C crouch · Mouse look\nE hold: repair / open gate · Space: skill checks, drop pallets, vault\nWhen you're carried: tap A and D to wiggle · Esc: free the mouse"
+	menu_msg = _label(17)
 	menu_msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	menu_msg.text = "SURVIVOR: WASD move · Shift sprint · C crouch · E hold: repair / open gate / unhook · Space: skill checks, drop pallets, vault · A/D: wiggle\nKILLER: WASD move · Left click: lunge · Space: pick up, break pallet, vault window · E: hook · Esc frees the mouse"
 	vb.add_child(menu_msg)
-	menu_btn = Button.new()
-	menu_btn.text = "ENTER THE FOG"
-	menu_btn.add_theme_font_size_override("font_size", 26)
-	menu_btn.custom_minimum_size = Vector2(320, 60)
-	menu_btn.pressed.connect(_start)
-	vb.add_child(menu_btn)
+	# main view
+	main_box = VBoxContainer.new()
+	main_box.add_theme_constant_override("separation", 10)
+	vb.add_child(main_box)
+	name_edit = LineEdit.new()
+	name_edit.placeholder_text = "Your name"
+	name_edit.text = "Survivor%d" % (randi() % 900 + 100)
+	name_edit.custom_minimum_size = Vector2(420, 44)
+	name_edit.add_theme_font_size_override("font_size", 20)
+	main_box.add_child(name_edit)
+	var row1 := HBoxContainer.new()
+	row1.add_theme_constant_override("separation", 10)
+	row1.add_child(_button("PLAY SOLO", _solo))
+	row1.add_child(_button("HOST GAME", _host))
+	main_box.add_child(row1)
+	var row2 := HBoxContainer.new()
+	row2.add_theme_constant_override("separation", 10)
+	ip_edit = LineEdit.new()
+	ip_edit.placeholder_text = "Host's IP address"
+	ip_edit.custom_minimum_size = Vector2(260, 50)
+	ip_edit.add_theme_font_size_override("font_size", 20)
+	row2.add_child(ip_edit)
+	row2.add_child(_button("JOIN", _join))
+	main_box.add_child(row2)
+	var ips := []
+	for a in IP.get_local_addresses():
+		if a.count(".") == 3 and not a.begins_with("127.") and not a.begins_with("169.254"):
+			ips.append(a)
+	var tip := _label(15, Color(0.7, 0.68, 0.64))
+	tip.text = "Hosting uses UDP port %d. Over the internet: everyone installs the same free VPN app\n(Tailscale or Radmin VPN) and friends join with the host's VPN IP, or the host forwards the port.\nYour IPs on this PC: %s" % [PORT, ", ".join(ips) if ips.size() else "none found"]
+	tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	main_box.add_child(tip)
+	# lobby view
+	lobby_box = VBoxContainer.new()
+	lobby_box.add_theme_constant_override("separation", 10)
+	lobby_box.visible = false
+	vb.add_child(lobby_box)
+	lobby_list = _label(22, Color(0.75, 0.95, 1.0))
+	lobby_list.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lobby_box.add_child(lobby_list)
+	var krow := HBoxContainer.new()
+	krow.alignment = BoxContainer.ALIGNMENT_CENTER
+	var kl := _label(20)
+	kl.text = "Killer: "
+	krow.add_child(kl)
+	killer_pick = OptionButton.new()
+	killer_pick.add_theme_font_size_override("font_size", 20)
+	killer_pick.custom_minimum_size = Vector2(260, 44)
+	killer_pick.item_selected.connect(_on_killer_pick)
+	krow.add_child(killer_pick)
+	lobby_box.add_child(krow)
+	start_btn = _button("START MATCH", _on_start, 26)
+	lobby_box.add_child(start_btn)
+	lobby_box.add_child(_button("LEAVE", _leave))
+	# end view
+	end_box = VBoxContainer.new()
+	end_box.visible = false
+	vb.add_child(end_box)
+	end_lbl = _label(20)
+	end_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	end_box.add_child(end_lbl)
+	end_box.add_child(_button("BACK TO MENU", _leave, 24))
+	status_lbl = _label(18, Color(1, 0.7, 0.4))
+	status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(status_lbl)
 
-func _start() -> void:
-	if menu_btn.text != "ENTER THE FOG":
-		get_tree().reload_current_scene()
-		return
-	menu.visible = false
-	running = true
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+func _status(s: String) -> void:
+	status_lbl.text = s
 
 func flash(s: String) -> void:
 	lbl_flash.text = s
 	flash_t = 2.5
 
-func _end(win: bool) -> void:
+# ---------------------------------------------------------------- lobby / network
+
+func _solo() -> void:
+	my_name = name_edit.text.strip_edges() if name_edit.text.strip_edges() != "" else "Survivor"
+	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	players = {1: {name = my_name}}
+	begin_game.rpc(players, 0)
+
+func _host() -> void:
+	my_name = name_edit.text.strip_edges() if name_edit.text.strip_edges() != "" else "Host"
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_server(PORT, MAX_CLIENTS)
+	if err != OK:
+		_status("Couldn't host (is port %d already in use?)" % PORT)
+		return
+	multiplayer.multiplayer_peer = peer
+	players = {1: {name = my_name}}
+	killer_peer = 0
+	_show_lobby()
+	_sync_lobby()
+	_status("Hosting! Friends join with your IP. Port %d (UDP)." % PORT)
+
+func _join() -> void:
+	my_name = name_edit.text.strip_edges() if name_edit.text.strip_edges() != "" else "Survivor"
+	var ip := ip_edit.text.strip_edges()
+	if ip == "":
+		_status("Type the host's IP address first.")
+		return
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_client(ip, PORT)
+	if err != OK:
+		_status("Couldn't start connecting.")
+		return
+	multiplayer.multiplayer_peer = peer
+	_status("Connecting to %s..." % ip)
+
+func _on_connected() -> void:
+	_status("Connected! Waiting for the host to start...")
+	_show_lobby()
+	register_player.rpc_id(1, my_name)
+
+func _on_peer_connected(_id: int) -> void:
+	pass
+
+func _on_peer_disconnected(id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if not running:
+		players.erase(id)
+		if killer_peer == id:
+			killer_peer = 0
+		_sync_lobby()
+		return
+	if id == killer_peer:
+		finish.rpc({}, "The killer left the game.")
+	elif surv.has(id):
+		set_surv(surv[id], "dead")
+		announce.rpc("%s left the game." % players.get(id, {name = "A survivor"}).name)
+
+func _on_server_gone() -> void:
 	running = false
-	sc.stop()
+	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	_show_end("DISCONNECTED", "Lost connection to the host.")
+
+func _leave() -> void:
+	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	get_tree().reload_current_scene()
+
+func _show_lobby() -> void:
+	main_box.visible = false
+	lobby_box.visible = true
+	end_box.visible = false
+
+func _show_end(title: String, text: String) -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	menu.visible = true
-	menu_title.text = "ESCAPED" if win else "SACRIFICED"
-	menu_title.add_theme_color_override("font_color", Color(1, 0.83, 0.35) if win else Color(0.78, 0.06, 0.18))
-	menu_msg.text = "You made it out of the fog." if win else "The Entity claims another."
-	menu_btn.text = "PLAY AGAIN"
+	main_box.visible = false
+	lobby_box.visible = false
+	end_box.visible = true
+	menu_title.text = title
+	end_lbl.text = text
+
+@rpc("any_peer", "reliable")
+func register_player(n: String) -> void:
+	if not multiplayer.is_server():
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if running or players.size() >= MAX_CLIENTS + 1:
+		return
+	players[id] = {name = n.substr(0, 20)}
+	_sync_lobby()
+
+func _sync_lobby() -> void:
+	lobby_update.rpc(players, killer_peer)
+
+@rpc("authority", "call_local", "reliable")
+func lobby_update(p: Dictionary, k: int) -> void:
+	players = p
+	killer_peer = k
+	var lines := []
+	for id in players:
+		var tag := " (host)" if id == 1 else ""
+		var role := "  [KILLER]" if id == k else "  survivor"
+		lines.append("%s%s%s" % [players[id].name, tag, role])
+	lobby_list.text = "Players (%d/5):\n%s\n\nKiller: %s" % [players.size(), "\n".join(lines), "AI killer" if k == 0 else players.get(k, {name = "?"}).name]
+	var host := multiplayer.is_server()
+	killer_pick.disabled = not host
+	start_btn.visible = host
+	killer_pick.clear()
+	killer_pick.add_item("AI killer", 0)
+	var sel := 0
+	var i := 1
+	for id in players:
+		killer_pick.add_item(players[id].name, id)
+		if id == k:
+			sel = i
+		i += 1
+	killer_pick.select(sel)
+
+func _on_killer_pick(index: int) -> void:
+	if multiplayer.is_server():
+		killer_peer = killer_pick.get_item_id(index)
+		_sync_lobby()
+
+func _on_start() -> void:
+	if not multiplayer.is_server():
+		return
+	if killer_peer != 0 and players.size() < 2:
+		_status("A human killer needs at least one survivor. Pick the AI killer to play alone.")
+		return
+	begin_game.rpc(players, killer_peer)
+
+@rpc("authority", "call_local", "reliable")
+func begin_game(p: Dictionary, k: int) -> void:
+	players = p
+	killer_peer = k
+	var my_id := multiplayer.get_unique_id()
+	am_killer = (k == my_id)
+	var ids := players.keys()
+	ids.sort()
+	var i := 0
+	var n_surv := ids.size() - (1 if k != 0 else 0)
+	for id in ids:
+		if id == k:
+			continue
+		var pos := Vector3(-6 + (i - (n_surv - 1) / 2.0) * 1.6, 0.1, 32)
+		i += 1
+		var node
+		if id == my_id:
+			node = PlayerScript.new()
+			node.main = self
+			node.peer_id = id
+			node.position = pos
+			add_child(node)
+			me = node
+		else:
+			node = PuppetScript.new()
+			add_child(node)
+			node.setup("res://models/survivor.glb", false, players[id].name)
+			node.peer_id = id
+			node.global_position = pos
+		surv[id] = node
+	var kpos := Vector3(0, 0.1, -34)
+	if k == 0 and multiplayer.is_server():
+		killer = KillerScript.new()
+		killer.main = self
+		killer.position = kpos
+		add_child(killer)
+	elif k == my_id:
+		killer = KillerPlayerScript.new()
+		killer.main = self
+		killer.position = kpos
+		add_child(killer)
+		me = killer
+		crosshair.visible = true
+	else:
+		killer = PuppetScript.new()
+		add_child(killer)
+		killer.setup("res://models/killer.glb", true, "")
+		killer.global_position = kpos
+	menu.visible = false
+	running = true
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if am_killer:
+		flash("You are the KILLER. Hunt them down.")
+	else:
+		flash("Repair 4 generators and escape!")
+
+@rpc("authority", "call_local", "reliable")
+func announce(text: String) -> void:
+	flash(text)
+
+@rpc("authority", "call_local", "reliable")
+func msg_rpc(text: String) -> void:
+	flash(text)
+
+func msg_to(n, text: String) -> void:
+	if n == null:
+		return
+	if n == me:
+		flash(text)
+	elif multiplayer.is_server():
+		msg_rpc.rpc_id(n.peer_id, text)
+
+# ---------------------------------------------------------------- sync
+
+func _flags(n) -> int:
+	return (1 if n.repairing else 0) | (2 if n.opening else 0) | (4 if n.sprinting else 0) | (8 if n.crouching else 0)
+
+func _send_states() -> void:
+	if me and not am_killer and me.model.anim:
+		s_state.rpc(me.global_position, me.face, me.velocity, me.model.current, me.model.anim.speed_scale, _flags(me), me.wiggle)
+	if am_killer and me.model.anim:
+		k_state.rpc(me.global_position, me.face, me.velocity, me.model.current, me.model.anim.speed_scale)
+	if killer_peer == 0 and multiplayer.is_server() and killer and killer.model.anim:
+		k_state.rpc(killer.global_position, killer.yaw, killer.velocity, killer.model.current, killer.model.anim.speed_scale)
+
+@rpc("any_peer", "unreliable_ordered")
+func s_state(pos: Vector3, f: float, vel: Vector3, anim: String, spd: float, flags: int, wig: float) -> void:
+	var n = surv.get(multiplayer.get_remote_sender_id())
+	if n != null and n != me:
+		n.net_update(pos, f, vel, anim, spd, flags, wig)
+
+@rpc("any_peer", "unreliable_ordered")
+func k_state(pos: Vector3, f: float, vel: Vector3, anim: String, spd: float) -> void:
+	if killer != null and killer != me and killer.has_method("net_update"):
+		killer.net_update(pos, f, vel, anim, spd, 0, 0.0)
+
+func _sender() -> int:
+	var s := multiplayer.get_remote_sender_id()
+	return s if s != 0 else multiplayer.get_unique_id()
+
+# ---------------------------------------------------------------- host authority
+
+## Host: change a survivor's state for everyone.
+func set_surv(n, st: String, hp := -1, hook_stage := -1, hook_idx := -1, burst := 0.0, pos := Vector3.ZERO) -> void:
+	if not multiplayer.is_server():
+		return
+	surv_set.rpc(n.peer_id, st, n.hp if hp < 0 else hp, n.hook_stage if hook_stage < 0 else hook_stage, hook_idx, burst, pos)
+
+@rpc("authority", "call_local", "reliable")
+func surv_set(id: int, st: String, hp: int, hs: int, hidx: int, burst: float, pos: Vector3) -> void:
+	var n = surv.get(id)
+	if n == null:
+		return
+	var old: String = n.state
+	n.state = st
+	n.hp = hp
+	n.hook_stage = hs
+	n.hook_idx = hidx
+	if pos != Vector3.ZERO:
+		n.global_position = pos
+		if n != me:
+			n.net_pos = pos
+	if n == me:
+		me.burst = max(me.burst, burst)
+		if st != "free":
+			sc.stop()
+		if st in ["lifted", "carried"]:
+			me.wiggle = 0.0
+		if st == "dead":
+			flash("You were sacrificed...")
+		elif st == "hooked":
+			flash("You were hooked!")
+		elif st == "down":
+			flash("You are DOWN! Crawl!")
+	if am_killer and me.carrying == id and old in ["lifted", "carried"] and not st in ["lifted", "carried"] and st != "hooked":
+		me.dropped_survivor()
+
+func apply_hit(n) -> void:
+	if not multiplayer.is_server() or not n.state in ["free", "vault"]:
+		return
+	if n == me and god:
+		return
+	var hp: int = n.hp - 1
+	_noise(n.global_position, 0.9)
+	if hp <= 0:
+		set_surv(n, "down", 0)
+		if killer_peer == 0:
+			killer.state = "go_down"
+			ai_tgt = n
+	else:
+		set_surv(n, "free", hp, -1, -1, 2.0)
+		msg_to(n, "You got hit! Sprint burst!")
+
+func release_carry(n) -> void:
+	if not multiplayer.is_server():
+		return
+	var kf: float = _killer_face()
+	var side := Vector3(cos(kf), 0, -sin(kf)) * 1.2
+	var p: Vector3 = killer.global_position + side
+	p.y = 0.1
+	set_surv(n, "free", 1, -1, -1, 2.0, p)
+	msg_to(n, "You broke free! RUN!")
+	if killer_peer != 0:
+		k_stun.rpc_id(killer_peer, 3.0)
+
+func hook_surv(n, hook) -> void:
+	if not multiplayer.is_server():
+		return
+	var hidx: int = hook if hook is int else hooks.find(hook)
+	var hs: int = n.hook_stage + 1
+	_noise(hooks[hidx].global_position, 1.0)
+	if hs >= 3:
+		set_surv(n, "dead", 2, hs, -1)
+		announce.rpc("%s was sacrificed!" % players.get(n.peer_id, {name = "A survivor"}).name)
+		return
+	var alive := 0
+	for o in surv.values():
+		if not o.state in ["dead", "escaped"]:
+			alive += 1
+	hook_t[n.peer_id] = 60.0 if alive > 1 else 15.0
+	set_surv(n, "hooked", 2, hs, hidx)
+
+func break_pallet(p) -> void:
+	if multiplayer.is_server():
+		pallet_broken.rpc(pallets.find(p))
+
+@rpc("any_peer", "call_local", "reliable")
+func req_drop(i: int) -> void:
+	if multiplayer.is_server() and i >= 0 and i < pallets.size() and pallets[i].state == "up":
+		pallet_drop.rpc(i)
+
+@rpc("authority", "call_local", "reliable")
+func pallet_drop(i: int) -> void:
+	pallets[i].state = "falling"
+	pallets[i].fall = 0.0
+
+@rpc("authority", "call_local", "reliable")
+func pallet_broken(i: int) -> void:
+	if i < 0:
+		return
+	var p = pallets[i]
+	p.state = "broken"
+	p.root.visible = false
+	p.shape.disabled = true
+	if me:
+		thud.play()
+
+@rpc("any_peer", "call_local", "reliable")
+func req_break(i: int) -> void:
+	if multiplayer.is_server() and i >= 0 and pallets[i].state == "down":
+		pallet_broken.rpc(i)
+
+@rpc("any_peer", "call_local", "reliable")
+func req_gen(i: int, kind: String) -> void:
+	if not multiplayer.is_server() or i < 0 or gens[i].done:
+		return
+	if kind == "great":
+		gens[i].prog = min(0.999, gens[i].prog + 0.03)
+	else:
+		gens[i].prog = max(0.0, gens[i].prog - 0.1)
+		noise_at(gens[i].pos, "fail")
+
+@rpc("any_peer", "call_local", "reliable")
+func req_unhook(id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var n = surv.get(id)
+	var r = surv.get(_sender())
+	if n == null or r == null or n.state != "hooked" or n.hook_idx < 0:
+		return
+	if r.global_position.distance_to(hooks[n.hook_idx].global_position) > 3.5:
+		return
+	hook_t.erase(id)
+	set_surv(n, "free", 1, -1, -1, 2.0, hooks[n.hook_idx].global_position + Vector3(1.4, 0.1, 0.6))
+	msg_to(n, "%s unhooked you! RUN!" % players.get(r.peer_id, {name = "A teammate"}).name)
+
+@rpc("any_peer", "call_local", "reliable")
+func req_escape() -> void:
+	var n = surv.get(_sender())
+	if multiplayer.is_server() and n and n.state in ["free", "vault", "escaping"]:
+		set_surv(n, "escaped")
+		announce.rpc("%s escaped!" % players.get(n.peer_id, {name = "A survivor"}).name)
+
+@rpc("any_peer", "call_local", "reliable")
+func req_hit(id: int) -> void:
+	var n = surv.get(id)
+	if multiplayer.is_server() and n and _sender() == killer_peer and killer.global_position.distance_to(n.global_position) < 3.2:
+		apply_hit(n)
+
+@rpc("any_peer", "call_local", "reliable")
+func req_lift(id: int) -> void:
+	var n = surv.get(id)
+	if multiplayer.is_server() and n and _sender() == killer_peer and n.state == "down":
+		set_surv(n, "carried")
+
+@rpc("any_peer", "call_local", "reliable")
+func req_hook(id: int, hidx: int) -> void:
+	var n = surv.get(id)
+	if multiplayer.is_server() and n and _sender() == killer_peer and n.state == "carried" and hidx >= 0:
+		hook_surv(n, hidx)
+
+@rpc("authority", "call_local", "reliable")
+func k_stun(secs: float) -> void:
+	if am_killer:
+		me.stunned(secs)
+
+@rpc("authority", "call_local", "reliable")
+func gen_done(i: int, left: int) -> void:
+	var g = gens[i]
+	g.done = true
+	g.prog = 1.0
+	gens_left = left
+	var l := OmniLight3D.new()
+	l.light_color = Color(1, 0.83, 0.35)
+	l.light_energy = 2.0
+	l.omni_range = 10
+	l.position = g.pos + Vector3(0, 1.9, 0)
+	add_child(l)
+	var lm := StandardMaterial3D.new()
+	lm.albedo_color = Color(1, 0.83, 0.35)
+	lm.emission_enabled = true
+	lm.emission = Color(1, 0.8, 0.3)
+	lm.emission_energy_multiplier = 3.0
+	g.lamp.material_override = lm
+	thud.play()
+	if gens_left > 0:
+		flash("A generator was repaired. %d to go." % gens_left)
+	else:
+		flash("The exit gates are powered!")
+		for gate in gates:
+			gate.light.light_color = Color(1, 1, 1)
+
+@rpc("authority", "call_local", "reliable")
+func gate_open(i: int) -> void:
+	var gt = gates[i]
+	gt.open = true
+	gt.prog = 1.0
+	if is_instance_valid(gt.door):
+		gt.door.queue_free()
+	gt.light.light_color = Color(0.25, 1, 0.38)
+	flash("An exit gate is open! ESCAPE!")
+
+@rpc("authority", "unreliable_ordered")
+func world_sync(gp: Array, tp: Array) -> void:
+	for i in gp.size():
+		gens[i].prog = gp[i]
+	for i in tp.size():
+		gates[i].prog = tp[i]
+
+@rpc("authority", "call_local", "reliable")
+func finish(r: Dictionary, text: String) -> void:
+	game_over = true
+	running = false
+	sc.stop()
+	var lines := []
+	for id in r:
+		var st: String = r[id]
+		lines.append("%s: %s" % [players.get(id, {name = "?"}).name, "ESCAPED" if st == "escaped" else "sacrificed"])
+	var title := "MATCH OVER"
+	if am_killer:
+		var kills := 0
+		for v in r.values():
+			if v != "escaped":
+				kills += 1
+		title = "%d KILL%s" % [kills, "" if kills == 1 else "S"]
+	elif me:
+		title = "ESCAPED" if me.state == "escaped" else "SACRIFICED"
+	_show_end(title, (text + "\n\n" if text != "" else "") + "\n".join(lines))
 
 # ---------------------------------------------------------------- audio
 
@@ -571,55 +1135,9 @@ func _build_audio() -> void:
 	thud.stream = _tone([110.0, 70.0, 180.0], 0.5, 1.0)
 	add_child(thud)
 
-# ---------------------------------------------------------------- rules
-
-func _unhandled_input(e: InputEvent) -> void:
-	if e is InputEventKey and e.pressed and not e.echo:
-		if e.physical_keycode == KEY_ESCAPE:
-			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		elif e.physical_keycode == KEY_SPACE and running:
-			_space()
-	if e is InputEventMouseButton and e.pressed and running:
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-
-func _space() -> void:
-	if sc.active:
-		var r: String = sc.judge()
-		sc.stop()
-		var g = _near_gen()
-		if r == "great":
-			if g: g.prog = min(1.0, g.prog + 0.03)
-			flash("GREAT skill check!")
-		elif r == "miss":
-			_skill_fail(g)
-		return
-	if player.state != "free":
-		return
-	# vault a dropped pallet or a window
-	var v = _vaultable()
-	if v != null:
-		var axis := "z" if v.rot == 0 else "x"
-		var pos: Vector3 = player.global_position
-		var to := pos
-		if axis == "z":
-			to.z = v.z - sign(pos.z - v.z if pos.z != v.z else 1.0) * 1.15
-		else:
-			to.x = v.x - sign(pos.x - v.x if pos.x != v.x else 1.0) * 1.15
-		var fast: bool = player.sprinting or player.burst > 0.0
-		player.start_vault(to, 0.36 if fast else 0.95, v.get("pallet", false))
-		if fast:
-			_noise(player.global_position, 0.9)
-		return
-	# drop a standing pallet
-	for p in pallets:
-		if p.state == "up" and p.root.global_position.distance_to(player.global_position) < 2.3:
-			p.state = "falling"
-			p.fall = 0.0
-			p.by_player = true
-			return
 
 func _vaultable():
-	var pp: Vector3 = player.global_position
+	var pp: Vector3 = me.global_position
 	for p in pallets:
 		if p.state == "down":
 			var c: Vector3 = p.root.global_position
@@ -637,7 +1155,7 @@ func _near_v(rot: int, x: float, z: float, o: Vector3) -> bool:
 
 func _near_gen():
 	for g in gens:
-		if not g.done and g.pos.distance_to(player.global_position) < 1.9:
+		if not g.done and g.pos.distance_to(me.global_position) < 1.9:
 			return g
 	return null
 
@@ -645,45 +1163,66 @@ func _near_gate():
 	if gens_left > 0:
 		return null
 	for gt in gates:
-		if not gt.open and gt.pos.distance_to(player.global_position) < 3.0:
+		if not gt.open and gt.pos.distance_to(me.global_position) < 3.0:
 			return gt
 	return null
 
-func has_interaction() -> bool:
-	return _near_gen() != null or _near_gate() != null
 
-func _skill_fail(g) -> void:
-	if g:
-		g.prog = max(0.0, g.prog - 0.1)
-		flash("Skill check failed! The killer heard that.")
-		_noise(g.pos, 1.0)
+# ---------------------------------------------------------------- queries used by the killers
 
-func _noise(pos: Vector3, vol: float) -> void:
-	thud.volume_db = linear_to_db(vol)
-	thud.play()
-	noise_at(pos, "loud")
+func _killer_face() -> float:
+	if killer == null:
+		return 0.0
+	var f = killer.get("face")
+	return f if f != null else killer.yaw
 
-func noise_at(pos: Vector3, _kind: String) -> void:
-	if killer.state == "patrol" and killer.global_position.distance_to(pos) < 35.0:
-		killer.target = pos
-		killer.t = 10.0
+func ai_target():
+	## The AI killer sticks with its current target during a chase/carry, else picks the closest survivor it can see.
+	if ai_tgt != null and is_instance_valid(ai_tgt) and not ai_tgt.state in ["dead", "escaped", "hooked"]:
+		if killer.state != "patrol" or ai_tgt.state in ["down", "lifted", "carried"]:
+			return ai_tgt
+	var best = null
+	var bd := 1e9
+	for n in surv.values():
+		if n.state in ["free", "vault"] and killer_sees_t(n):
+			var d: float = n.global_position.distance_to(killer.global_position)
+			if d < bd:
+				bd = d
+				best = n
+	if best == null:
+		for n in surv.values():
+			if not n.state in ["dead", "escaped", "hooked"]:
+				var d2: float = n.global_position.distance_to(killer.global_position)
+				if d2 < bd:
+					bd = d2
+					best = n
+	if best == null:
+		for n in surv.values():
+			if not n.state in ["dead", "escaped"]:
+				best = n
+				break
+	ai_tgt = best
+	return best
 
-func killer_sees() -> bool:
-	if not player.state in ["free", "vault", "down"]:
+func killer_sees_t(t) -> bool:
+	if t == null or not t.state in ["free", "vault", "down"]:
 		return false
 	var from: Vector3 = killer.global_position + Vector3(0, 2.0, 0)
-	var to: Vector3 = player.global_position + Vector3(0, 1.0 if player.crouching else 1.3, 0)
+	var to: Vector3 = t.global_position + Vector3(0, 1.0 if t.crouching else 1.3, 0)
 	var d := from.distance_to(to)
-	var rng_: float = killer.sight * (0.55 if player.crouching else 1.0)
-	if d > rng_:
+	var sight: float = killer.sight * (0.55 if t.crouching else 1.0)
+	if d > sight:
 		return false
 	var fwd := Vector3(sin(killer.yaw), 0, cos(killer.yaw))
-	var dir := (to - from)
+	var dir := to - from
 	dir.y = 0
 	if d > 4.0 and fwd.dot(dir.normalized()) < -0.2:
 		return false
 	var q := PhysicsRayQueryParameters3D.create(from, to)
-	q.exclude = [killer.get_rid(), player.get_rid()]
+	var ex := [killer.get_rid()]
+	if t.has_method("get_rid"):
+		ex.append(t.get_rid())
+	q.exclude = ex
 	return get_world_3d().direct_space_state.intersect_ray(q).is_empty()
 
 func patrol_point() -> Vector3:
@@ -709,172 +1248,389 @@ func nearest_hook(from: Vector3) -> Node3D:
 			best = h
 	return best
 
-func on_hit() -> void:
-	player.hp -= 1
-	_noise(player.global_position, 0.9)
-	if player.state == "vault":
-		player.state = "free"
-	if player.hp <= 0:
-		player.state = "down"
+func nearest_hook_idx(from: Vector3, maxd: float) -> int:
+	var h := nearest_hook(from)
+	return hooks.find(h) if h.global_position.distance_to(from) < maxd else -1
+
+func downed_near(from: Vector3, maxd: float) -> int:
+	for id in surv:
+		if surv[id].state == "down" and surv[id].global_position.distance_to(from) < maxd:
+			return id
+	return 0
+
+func pallet_down_near(from: Vector3, maxd: float) -> int:
+	for i in pallets.size():
+		if pallets[i].state == "down" and pallets[i].root.global_position.distance_to(from) < maxd:
+			return i
+	return -1
+
+func window_near(from: Vector3):
+	for w in windows:
+		if _near_v(w.rot, w.x, w.z, from):
+			return w
+	return null
+
+func survivor_in_lunge(from: Vector3, dir: Vector3) -> int:
+	for id in surv:
+		var n = surv[id]
+		if not n.state in ["free", "vault"]:
+			continue
+		var to: Vector3 = n.global_position - from
+		to.y = 0
+		if to.length() < 1.45 and (to.length() < 0.6 or dir.angle_to(to.normalized()) < 0.75):
+			return id
+	return 0
+
+# ---------------------------------------------------------------- survivor actions
+
+func _unhandled_input(e: InputEvent) -> void:
+	if e is InputEventKey and e.pressed and not e.echo:
+		if e.physical_keycode == KEY_ESCAPE:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		elif e.physical_keycode == KEY_SPACE and running and me and not am_killer:
+			_space()
+	if e is InputEventMouseButton and e.pressed and running:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _space() -> void:
+	if sc.active:
+		var r: String = sc.judge()
 		sc.stop()
-		killer.state = "go_down"
-		flash("You are DOWN! Crawl!")
-	else:
-		player.burst = 2.0
-		flash("You got hit! Sprint burst!")
-
-func release_carry() -> void:
-	player.state = "free"
-	player.hp = 1
-	player.burst = 2.0
-	var side := Vector3(cos(killer.yaw), 0, -sin(killer.yaw)) * 1.2
-	player.global_position = Vector3(killer.global_position.x, 0.1, killer.global_position.z) + side
-	flash("You broke free! RUN!")
-
-func hook_player(h: Node3D) -> void:
-	player.hook_stage += 1
-	player.hp = 2
-	if player.hook_stage >= 3:
-		_end(false)
+		var g = _near_gen()
+		if g:
+			if r == "great":
+				flash("GREAT skill check!")
+			if r != "good":
+				req_gen.rpc_id(1, gens.find(g), r)
+			if r == "miss":
+				flash("Skill check failed! The killer heard that.")
+				thud.play()
 		return
-	player.state = "hooked"
-	player.global_position = h.global_position + Vector3(0.9, 0.1, 0)
-	hook_timer = 15.0
-	_noise(h.global_position, 1.0)
-	flash("You were hooked!")
+	if me.state != "free":
+		return
+	var v = _vaultable()
+	if v != null:
+		var pos: Vector3 = me.global_position
+		var to := pos
+		if v.rot == 0:
+			to.z = v.z - sign(pos.z - v.z if pos.z != v.z else 1.0) * 1.15
+		else:
+			to.x = v.x - sign(pos.x - v.x if pos.x != v.x else 1.0) * 1.15
+		var fast: bool = me.sprinting or me.burst > 0.0
+		me.start_vault(to, 0.36 if fast else 0.95, v.get("pallet", false))
+		if fast:
+			thud.play()
+			if multiplayer.is_server():
+				noise_at(pos, "vault")
+		return
+	for i in pallets.size():
+		var p = pallets[i]
+		if p.state == "up" and p.root.global_position.distance_to(me.global_position) < 2.3:
+			req_drop.rpc_id(1, i)
+			return
 
-func break_pallet(p) -> void:
-	p.state = "broken"
-	p.root.visible = false
-	p.shape.disabled = true
-	_noise(p.root.global_position, 0.6)
+func _hooked_mate_near():
+	for id in surv:
+		var n = surv[id]
+		if n != me and n.state == "hooked" and n.hook_idx >= 0 and me.global_position.distance_to(hooks[n.hook_idx].global_position) < 2.2:
+			return n
+	return null
+
+func has_interaction() -> bool:
+	if am_killer or me == null:
+		return false
+	return _near_gen() != null or _near_gate() != null or _hooked_mate_near() != null
+
+func _noise(pos: Vector3, vol: float) -> void:
+	thud.volume_db = linear_to_db(vol)
+	thud.play()
+	noise_at(pos, "loud")
+
+func noise_at(pos: Vector3, _kind: String) -> void:
+	if multiplayer.is_server() and killer_peer == 0 and killer and killer.state == "patrol" and killer.global_position.distance_to(pos) < 35.0:
+		killer.target = pos
+		killer.t = 10.0
+
+# ---------------------------------------------------------------- frame
 
 func _physics_process(dt: float) -> void:
 	if not running:
 		return
-	repairing = false
 	var hint := ""
 	bar.visible = false
-	# hooked: a survivor bot comes for you
-	if player.state == "hooked":
-		hook_timer -= dt
-		hint = "On the hook... a survivor is coming (%d)" % ceil(hook_timer)
-		if hook_timer <= 0.0:
-			player.state = "free"
-			player.hp = 1
-			player.burst = 2.0
-			player.global_position += Vector3(1.4, 0, 0)
-			flash("Unhooked! You're injured. Get away!")
-	elif player.state == "down":
-		hint = "You are DOWN. Crawl..."
-	elif player.state == "carried":
-		hint = "WIGGLE! Tap A and D: %d%%" % int(player.wiggle * 100)
-	elif player.state == "free":
-		var g = _near_gen()
-		var gt = _near_gate()
-		var e := Input.is_physical_key_pressed(KEY_E)
-		if g:
-			hint = "Repairing..." if e else "Hold E to repair"
-			if e:
-				repairing = true
-				g.prog += dt / 40.0
-				if not sc.active and rng.randf() < dt * 0.12:
-					sc.start()
-				if g.prog >= 1.0:
-					g.done = true
-					g.prog = 1.0
-					sc.stop()
-					var l := OmniLight3D.new()
-					l.light_color = Color(1, 0.83, 0.35)
-					l.light_energy = 2.0
-					l.omni_range = 10
-					l.position = g.pos + Vector3(0, 1.9, 0)
-					add_child(l)
-					var lm := StandardMaterial3D.new()
-					lm.albedo_color = Color(1, 0.83, 0.35)
-					lm.emission_enabled = true
-					lm.emission = Color(1, 0.8, 0.3)
-					lm.emission_energy_multiplier = 3.0
-					g.lamp.material_override = lm
-					gens_left -= 1
-					_noise(g.pos, 1.0)
-					if gens_left > 0:
-						flash("Generator done! %d to go." % gens_left)
-					else:
-						flash("The exit gates are powered! Find one!")
-						for gate in gates:
-							gate.light.light_color = Color(1, 1, 1)
-			bar.visible = true
-			bar.value = g.prog
-		elif gt:
-			hint = "Opening gate..." if e else "Hold E to open the exit gate"
-			if e:
-				gt.prog += dt / 12.0
-				if gt.prog >= 1.0:
-					gt.open = true
-					gt.door.queue_free()
-					gt.light.light_color = Color(0.25, 1, 0.38)
-					flash("The gate is open! ESCAPE!")
-			bar.visible = true
-			bar.value = gt.prog
-		elif _vaultable() != null:
-			hint = "SPACE to vault"
+	# --- my survivor
+	if me and not am_killer:
+		me.repairing = false
+		me.opening = false
+		match me.state:
+			"hooked":
+				hint = "On the hook... hold on!"
+			"down":
+				hint = "You are DOWN. Crawl..."
+			"carried", "lifted":
+				hint = "WIGGLE! Tap A and D: %d%%" % int(me.wiggle * 100)
+			"escaped":
+				hint = "You escaped! Waiting for the others..."
+			"dead":
+				hint = "You were sacrificed. Spectating..."
+			"free":
+				hint = _survivor_frame(dt)
+	# --- my killer
+	if am_killer:
+		hint = _killer_hints()
+	# --- host rules
+	if multiplayer.is_server():
+		_host_frame(dt)
+	# --- everyone: carried / hooked positions
+	var kf := _killer_face()
+	for n in surv.values():
+		if n.state in ["lifted", "carried"] and killer:
+			var side := Vector3(cos(kf), 0, -sin(kf)) * -0.3
+			n.global_position = killer.global_position + side + Vector3(0, 1.55, 0)
+			n.face = kf + PI / 2
+		elif n.state == "hooked" and n.hook_idx >= 0:
+			n.global_position = hooks[n.hook_idx].global_position + Vector3(0.9, 0.1, 0)
+	_pallets_frame(dt)
+	# --- network send
+	send_t -= dt
+	if send_t <= 0.0:
+		send_t = 0.05
+		_send_states()
+	# --- scratch marks for the killer
+	if am_killer:
+		_scratch_frame(dt)
+	# --- heartbeat + red vignette for survivors
+	if me and not am_killer and killer:
+		var kd: float = killer.global_position.distance_to(me.global_position)
+		beat_t -= dt
+		if kd < 24.0 and beat_t <= 0.0 and me.state in ["free", "vault", "down"]:
+			var k := 1.0 - kd / 24.0
+			heart.volume_db = linear_to_db(0.15 + k * 0.85)
+			heart.play()
+			beat_t = 1.1 - k * 0.7
+		var chased: bool = (killer_peer == 0 and multiplayer.is_server() and killer.state == "chase" and ai_tgt == me) or kd < 8.0
+		vig_mat.set_shader_parameter("a", 0.5 if chased else max(0.0, 1.0 - kd / 24.0) * 0.3)
+	# --- camera shake (survivor camera)
+	if me and not am_killer:
+		if shake > 0.0:
+			shake -= dt
+			me.cam.h_offset = randf_range(-1, 1) * shake * 0.2
+			me.cam.v_offset = randf_range(-1, 1) * shake * 0.2
 		else:
-			for p in pallets:
-				if p.state == "up" and p.root.global_position.distance_to(player.global_position) < 2.3:
-					hint = "SPACE to drop pallet"
-		if sc.active and not repairing:
-			sc.stop()
-		if sc.active and sc.angle > TAU:
-			sc.stop()
-			_skill_fail(g)
-		if abs(player.global_position.z) > W + 1.2:
-			_end(true)
-			return
-	# falling pallets: stun the killer if he's under it when it lands
-	for p in pallets:
-		if p.state == "falling":
-			p.fall = min(1.0, p.fall + dt / 0.32)
-			var k: float = p.fall / 0.7 if p.fall < 0.7 else 1.0
-			k = k * k if p.fall < 0.7 else 1.0 - sin((p.fall - 0.7) / 0.3 * PI) * 0.08
-			p.pivot.rotation.z = 0.32 + (PI / 2 + 0.07 - 0.32) * (1.0 - k)
-			if p.fall >= 0.7 and p.shape.disabled:
-				p.shape.disabled = false
-				_noise(p.root.global_position, 1.0)
-				shake = 0.35
-				var kl: Vector3 = p.root.to_local(killer.global_position)
-				if abs(kl.x) < 1.6 and abs(kl.z) < 1.5 and not killer.state in ["stun"]:
-					killer.stun(2.5)
-					var push := 1.3 if kl.z >= 0 else -1.3
-					killer.global_position = p.root.to_global(Vector3(kl.x, 0, push))
-					flash("STUNNED! RUN!")
-				# don't trap the player inside the collider
-				var pl: Vector3 = p.root.to_local(player.global_position)
-				if abs(pl.x) < 1.4 and abs(pl.z) < 0.8:
-					player.global_position = p.root.to_global(Vector3(pl.x, 0.1, 0.9 if pl.z >= 0 else -0.9))
-			if p.fall >= 1.0:
-				p.state = "down"
-	# heartbeat + red vignette
-	var kd: float = killer.global_position.distance_to(player.global_position)
-	beat_t -= dt
-	if kd < 24.0 and beat_t <= 0.0 and player.state != "hooked":
-		var k := 1.0 - kd / 24.0
-		heart.volume_db = linear_to_db(0.15 + k * 0.85)
-		heart.play()
-		beat_t = 1.1 - k * 0.7
-	var va: float = 0.55 if killer.state == "chase" else max(0.0, 1.0 - kd / 24.0) * 0.3
-	vig_mat.set_shader_parameter("a", va)
-	# camera shake
-	if shake > 0.0:
-		shake -= dt
-		player.cam.h_offset = randf_range(-1, 1) * shake * 0.2
-		player.cam.v_offset = randf_range(-1, 1) * shake * 0.2
-	else:
-		player.cam.h_offset = 0
-		player.cam.v_offset = 0
-	# HUD
+			me.cam.h_offset = 0
+			me.cam.v_offset = 0
+	# --- HUD
 	lbl_gens.text = "Generators left: %d" % max(0, gens_left)
-	lbl_hp.text = "%s · Hook stage %d / 3" % [("Healthy" if player.hp == 2 else "Injured") if player.state == "free" else player.state.capitalize(), player.hook_stage]
+	if me and not am_killer:
+		lbl_hp.text = "%s · Hook stage %d / 3" % [("Healthy" if me.hp == 2 else "Injured") if me.state == "free" else me.state.capitalize(), me.hook_stage]
+	elif am_killer:
+		lbl_hp.text = "KILLER · %s" % ("Carrying a survivor" if me.carrying != 0 else me.state.capitalize())
+	var team := []
+	for id in surv:
+		var n = surv[id]
+		var st: String = n.state
+		var label := "Healthy" if st == "free" and n.hp == 2 else ("Injured" if st in ["free", "vault"] else st.capitalize())
+		team.append("%s: %s" % [players.get(id, {name = "?"}).name, label])
+	lbl_team.text = "\n".join(team)
 	flash_t -= dt
 	lbl_flash.visible = flash_t > 0.0
 	lbl_hint.text = hint
+
+func _survivor_frame(dt: float) -> String:
+	var hint := ""
+	var e := Input.is_physical_key_pressed(KEY_E)
+	var g = _near_gen()
+	var gt = _near_gate()
+	var mate = _hooked_mate_near()
+	if mate:
+		hint = "Unhooking..." if e else "Hold E to unhook %s" % players.get(mate.peer_id, {name = "your teammate"}).name
+		if e:
+			unhook_t += dt
+			if unhook_t >= 1.0:
+				unhook_t = 0.0
+				req_unhook.rpc_id(1, mate.peer_id)
+		else:
+			unhook_t = 0.0
+		bar.visible = true
+		bar.value = unhook_t
+	elif g:
+		hint = "Repairing..." if e else "Hold E to repair"
+		if e:
+			me.repairing = true
+			if not sc.active and rng.randf() < dt * 0.12:
+				sc.start()
+		bar.visible = true
+		bar.value = g.prog
+	elif gt:
+		hint = "Opening gate..." if e else "Hold E to open the exit gate"
+		me.opening = e
+		bar.visible = true
+		bar.value = gt.prog
+	elif _vaultable() != null:
+		hint = "SPACE to vault"
+	else:
+		for p in pallets:
+			if p.state == "up" and p.root.global_position.distance_to(me.global_position) < 2.3:
+				hint = "SPACE to drop pallet"
+	if sc.active and not me.repairing:
+		sc.stop()
+	if sc.active and sc.angle > TAU:
+		sc.stop()
+		if g:
+			req_gen.rpc_id(1, gens.find(g), "miss")
+			flash("Skill check failed! The killer heard that.")
+			thud.play()
+	if abs(me.global_position.z) > W + 1.2 and me.state == "free":
+		me.state = "escaping"
+		req_escape.rpc_id(1)
+	return hint
+
+func _killer_hints() -> String:
+	if me.state == "carry":
+		return "E to hook" if nearest_hook_idx(me.global_position, 2.4) >= 0 else "Carry them to a hook"
+	if me.state != "free":
+		return ""
+	if downed_near(me.global_position, 1.8) != 0:
+		return "SPACE to pick up"
+	if pallet_down_near(me.global_position, 2.4) >= 0:
+		return "SPACE to break the pallet"
+	if window_near(me.global_position) != null:
+		return "SPACE to vault the window"
+	return "Left click to lunge" if me.cd <= 0.0 else ""
+
+func _host_frame(dt: float) -> void:
+	# gens and gates from the repair / open flags of every survivor
+	for n in surv.values():
+		if n.state != "free":
+			continue
+		if n.repairing:
+			for i in gens.size():
+				var g = gens[i]
+				if not g.done and g.pos.distance_to(n.global_position) < 2.2:
+					g.prog += dt / 40.0
+					if g.prog >= 1.0:
+						g.done = true
+						gens_left -= 1
+						gen_done.rpc(i, gens_left)
+						noise_at(g.pos, "gen")
+					break
+		if n.opening and gens_left <= 0:
+			for i in gates.size():
+				var gt = gates[i]
+				if not gt.open and gt.pos.distance_to(n.global_position) < 3.4:
+					gt.prog += dt / 12.0
+					if gt.prog >= 1.0:
+						gate_open.rpc(i)
+					break
+	# hook timers
+	for id in hook_t.keys():
+		var n = surv.get(id)
+		if n == null or n.state != "hooked":
+			hook_t.erase(id)
+			continue
+		hook_t[id] -= dt
+		if hook_t[id] <= 0.0:
+			hook_t.erase(id)
+			var alive := 0
+			for o in surv.values():
+				if not o.state in ["dead", "escaped"]:
+					alive += 1
+			if alive > 1:
+				set_surv(n, "dead")
+				announce.rpc("%s died on the hook..." % players.get(id, {name = "A survivor"}).name)
+			else:
+				set_surv(n, "free", 1, -1, -1, 2.0, hooks[n.hook_idx].global_position + Vector3(1.4, 0.1, 0))
+				msg_to(n, "Unhooked! You're injured. Get away!")
+	# a human killer's victim wiggled free
+	if killer_peer != 0:
+		for n in surv.values():
+			if n.state == "carried" and n.wiggle >= 1.0:
+				release_carry(n)
+	# world progress for everyone's bars
+	world_t -= dt
+	if world_t <= 0.0:
+		world_t = 0.1
+		var gp := []
+		for g in gens:
+			gp.append(g.prog)
+		var tp := []
+		for gt in gates:
+			tp.append(gt.prog)
+		world_sync.rpc(gp, tp)
+	# match over?
+	if not game_over and surv.size() > 0:
+		var done := true
+		var r := {}
+		for id in surv:
+			var st: String = surv[id].state
+			r[id] = st
+			if not st in ["dead", "escaped"]:
+				done = false
+		if done:
+			finish.rpc(r, "")
+
+func _pallets_frame(dt: float) -> void:
+	for p in pallets:
+		if p.state != "falling":
+			continue
+		p.fall = min(1.0, p.fall + dt / 0.32)
+		var k: float = p.fall / 0.7 if p.fall < 0.7 else 1.0
+		k = k * k if p.fall < 0.7 else 1.0 - sin((p.fall - 0.7) / 0.3 * PI) * 0.08
+		p.pivot.rotation.z = 0.32 + (PI / 2 + 0.07 - 0.32) * (1.0 - k)
+		if p.fall >= 0.7 and p.shape.disabled:
+			p.shape.disabled = false
+			thud.play()
+			if me and not am_killer and me.global_position.distance_to(p.root.global_position) < 12.0:
+				shake = 0.35
+			# stun: the host decides, using the killer's position
+			if multiplayer.is_server() and killer:
+				var kl: Vector3 = p.root.to_local(killer.global_position)
+				if abs(kl.x) < 1.6 and abs(kl.z) < 1.5:
+					if killer_peer == 0:
+						if killer.state != "stun":
+							killer.stun(2.5)
+							killer.global_position = p.root.to_global(Vector3(kl.x, 0, 1.3 if kl.z >= 0 else -1.3))
+					else:
+						for n in surv.values():
+							if n.state in ["lifted", "carried"]:
+								release_carry(n)
+						k_stun.rpc_id(killer_peer, 2.5)
+					announce.rpc("STUNNED! RUN!")
+			# don't trap my survivor inside the dropped pallet
+			if me and not am_killer:
+				var pl: Vector3 = p.root.to_local(me.global_position)
+				if abs(pl.x) < 1.4 and abs(pl.z) < 0.8:
+					me.global_position = p.root.to_global(Vector3(pl.x, 0.1, 0.9 if pl.z >= 0 else -0.9))
+		if p.fall >= 1.0:
+			p.state = "down"
+
+func _scratch_frame(dt: float) -> void:
+	scratch_t -= dt
+	if scratch_t <= 0.0:
+		scratch_t = 0.18
+		for n in surv.values():
+			if n.state == "free" and n.sprinting:
+				var m := MeshInstance3D.new()
+				var pm := PlaneMesh.new()
+				pm.size = Vector2(0.6, 0.18)
+				m.mesh = pm
+				var mat := StandardMaterial3D.new()
+				mat.albedo_color = Color(1, 0.35, 0.1)
+				mat.emission_enabled = true
+				mat.emission = Color(1, 0.3, 0.05)
+				mat.emission_energy_multiplier = 1.5
+				mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+				m.material_override = mat
+				m.position = n.global_position + Vector3(randf_range(-0.4, 0.4), 0.03, randf_range(-0.4, 0.4))
+				m.position.y = 0.03
+				m.rotation.y = randf() * TAU
+				add_child(m)
+				scratches.append([m, 0.0])
+	for i in range(scratches.size() - 1, -1, -1):
+		var s = scratches[i]
+		s[1] += dt
+		s[0].material_override.albedo_color.a = 1.0 - s[1] / 8.0
+		if s[1] > 8.0:
+			s[0].queue_free()
+			scratches.remove_at(i)

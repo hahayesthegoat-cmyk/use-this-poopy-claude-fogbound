@@ -56,7 +56,9 @@ func set_difficulty(d: Dictionary) -> void:
 func _physics_process(dt: float) -> void:
 	if main == null or not main.running:
 		return
-	var p = main.player
+	var p = main.ai_target()
+	if p == null:
+		return
 	var kd := global_position.distance_to(p.global_position)
 	cd = max(0.0, cd - dt)
 	var spd := speed
@@ -69,10 +71,10 @@ func _physics_process(dt: float) -> void:
 				target = main.patrol_point()
 				t = 15.0
 			goal = target
-			if main.killer_sees():
+			if main.killer_sees_t(p):
 				state = "chase"
 		"chase":
-			if main.killer_sees():
+			if main.killer_sees_t(p):
 				last_seen = p.global_position + p.velocity * 1.0
 				var lead := 0.35 if kd > 3.0 else 0.0
 				goal = p.global_position + p.velocity * lead
@@ -98,17 +100,17 @@ func _physics_process(dt: float) -> void:
 			if t >= 0.12 and p.state in ["free", "vault"] and not main.god:
 				var to: Vector3 = p.global_position - global_position
 				to.y = 0
-				if to.length() < 1.35 and lunge_dir.angle_to(to.normalized()) < 0.7:
+				if to.length() < 1.35 and (to.length() < 0.6 or lunge_dir.angle_to(to.normalized()) < 0.7):
 					cd = 2.6
 					state = "recover"
 					t = 0.0
-					main.on_hit()
+					main.apply_hit(p)
 			if t > 0.55 and state == "lunge":
 				state = "recover"
 				cd = 1.6
 				t = 0.0
 				if kd < 4.0:
-					main.flash("He MISSED!")
+					main.msg_to(p, "He MISSED!")
 		"recover":
 			spd = 0.7 if cd > 0.8 else speed
 			goal = p.global_position
@@ -121,27 +123,26 @@ func _physics_process(dt: float) -> void:
 				if state == "break" and break_pallet:
 					main.break_pallet(break_pallet)
 					break_pallet = null
-				state = "chase" if main.killer_sees() else "patrol"
+				state = "chase" if main.killer_sees_t(p) else "patrol"
 		"go_down":
 			goal = p.global_position
 			if kd < 1.3:
 				state = "pickup"
 				t = 1.1
-				p.state = "lifted"
+				main.set_surv(p, "lifted")
 		"pickup":
 			spd = 0.0
 			t -= dt
 			if t <= 0.0:
 				state = "carry"
-				p.state = "carried"
-				p.wiggle = 0.0
+				main.set_surv(p, "carried")
 				hook = main.nearest_hook(global_position)
-				main.flash("Picked up! WIGGLE: tap A and D!")
+				main.msg_to(p, "Picked up! WIGGLE: tap A and D!")
 		"carry":
 			spd = 3.8
 			goal = hook.global_position + Vector3(1.2, 0, 0)
 			if p.wiggle >= 1.0:
-				main.release_carry()
+				main.release_carry(p)
 				state = "stun"
 				t = 3.0
 			elif global_position.distance_to(goal) < 1.3:
@@ -151,7 +152,7 @@ func _physics_process(dt: float) -> void:
 			spd = 0.0
 			t -= dt
 			if t <= 0.0:
-				main.hook_player(hook)
+				main.hook_surv(p, hook)
 				state = "leave"
 				t = 9.0
 				target = main.far_gen(global_position)
@@ -184,16 +185,11 @@ func _physics_process(dt: float) -> void:
 	model.rotation.y = yaw
 	stain.rotation.y = yaw + PI
 	_animate(dt)
-	# carried survivor rides on the shoulder
-	if p.state in ["lifted", "carried"]:
-		var side := Vector3(cos(yaw), 0, -sin(yaw)) * -0.3
-		p.global_position = global_position + side + Vector3(0, 1.55, 0)
-		p.face = yaw + PI / 2
 
 func _check_pallets() -> void:
 	for pl in main.pallets:
 		if pl.state == "down" and pl.root.global_position.distance_to(global_position) < 2.2:
-			var kd := global_position.distance_to(main.player.global_position)
+			var kd := global_position.distance_to(main.ai_target().global_position)
 			if kd > 1.2:
 				state = "break"
 				t = 1.6
@@ -203,7 +199,9 @@ func _check_pallets() -> void:
 
 func stun(secs := 2.5) -> void:
 	if state in ["carry", "pickup"]:
-		main.release_carry()
+		var c = main.ai_target()
+		if c and c.state in ["lifted", "carried"]:
+			main.release_carry(c)
 	state = "stun"
 	t = secs
 	cd = 0.0

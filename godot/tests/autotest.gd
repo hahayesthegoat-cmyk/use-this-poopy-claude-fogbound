@@ -15,7 +15,7 @@ func press(k: int, on: bool) -> void:
 func _physics_process(dt: float) -> void:
 	t += dt
 	log_t += dt
-	var p = main.player
+	var p = main.me
 	var k = main.killer
 	if log_t >= 1.0:
 		log_t = 0.0

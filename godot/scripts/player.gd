@@ -31,6 +31,10 @@ var vault_from := Vector3.ZERO
 var vault_to := Vector3.ZERO
 var vault_dur := 0.5
 var vault_slide := false
+var repairing := false
+var opening := false
+var peer_id := 1
+var hook_idx := -1
 
 func _ready() -> void:
 	var cs := CollisionShape3D.new()
@@ -169,7 +173,7 @@ func _animate(_dt: float) -> void:
 			model.position.y = 0.55
 			model.play("hooked", 1.0)
 		_:
-			if main and main.repairing:
+			if repairing:
 				model.play("repair", 1.0)
 			elif crouching:
 				model.play("crouch", max(0.2, hv / 1.13) * (-1.0 if back else 1.0))
@@ -183,6 +187,6 @@ func _animate(_dt: float) -> void:
 func _update_camera() -> void:
 	var eye := 1.05 if crouching else 1.45
 	pivot.global_position = global_position + Vector3(0, eye, 0)
-	if state == "hooked":
-		pivot.global_position.y += 0.9
+	if state in ["hooked", "lifted", "carried"]:
+		pivot.global_position.y += 0.4
 	pivot.rotation = Vector3(-pitch, yaw, 0)
