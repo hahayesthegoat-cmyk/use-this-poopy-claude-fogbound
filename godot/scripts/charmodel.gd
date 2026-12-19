@@ -17,10 +17,10 @@ func setup(path: String) -> void:
 		(m as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 
 ## Play `name` (blends over 0.18 s). Negative speed plays it backwards (moonwalk).
-func play(name: String, speed := 1.0) -> void:
+func play(name: String, speed := 1.0, blend := 0.18) -> void:
 	if anim == null or not anim.has_animation(name):
 		return
 	if name != current:
-		anim.play(name, 0.18)
+		anim.play(name, blend)
 		current = name
 	anim.speed_scale = speed

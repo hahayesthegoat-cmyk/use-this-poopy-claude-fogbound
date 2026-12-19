@@ -206,8 +206,8 @@ func _animate() -> void:
 			model.play("carry", max(0.3, hv / 3.0))
 		_:
 			if hv > 3.9:
-				model.play("run", hv / 4.6)
+				model.play("run", hv / 4.3)
 			elif hv > 0.3:
-				model.play("walk", hv / 2.6)
+				model.play("walk", hv / 2.45)
 			else:
 				model.play("idle", 1.0)

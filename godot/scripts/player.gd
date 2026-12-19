@@ -162,7 +162,10 @@ func _animate(_dt: float) -> void:
 	model.rotation = Vector3(0, face, 0)
 	match state:
 		"vault":
-			model.play("slide" if vault_slide else "run", 1.4)
+			if vault_slide:
+				model.play("slide", 1.4)
+			else:
+				model.play("vault", 1.0 / vault_dur, 0.05)
 		"down":
 			model.play("crawl", 1.0 if hv > 0.1 else 0.15)
 		"lifted", "carried":
@@ -177,11 +180,11 @@ func _animate(_dt: float) -> void:
 			if repairing:
 				model.play("repair", 1.0)
 			elif crouching:
-				model.play("crouch", max(0.2, hv / 1.13) * (-1.0 if back else 1.0))
+				model.play("crouch", max(0.2, hv / 1.0) * (-1.0 if back else 1.0))
 			elif hv > 3.0:
-				model.play("run", hv / 4.0 * (-1.0 if back else 1.0))
+				model.play("run_hurt" if hp == 1 else "run", hv / (3.4 if hp == 1 else 3.6) * (-1.0 if back else 1.0))
 			elif hv > 0.25:
-				model.play("walk", hv / 2.26 * (-1.0 if back else 1.0))
+				model.play("walk_hurt" if hp == 1 else "walk", hv / (1.7 if hp == 1 else 2.05) * (-1.0 if back else 1.0))
 			else:
 				model.play("idle", 1.0)
 

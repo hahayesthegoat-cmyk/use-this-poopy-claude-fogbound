@@ -200,9 +200,11 @@ class Animator:
     def key(self, frame, pose, hips_drop=0.0, hips_fwd=0.0):
         for pb in self.rig.pose.bones:
             v = pose.get(pb.name, 0)
-            sw, sp = v if isinstance(v, tuple) else (v, 0)
+            v = v if isinstance(v, tuple) else (v, 0)
+            sw, sp = v[0], v[1]
+            tw = v[2] if len(v) > 2 else 0
             s1, s2 = self.sign[pb.name]
-            pb.rotation_euler = (math.radians(sw) * s1, 0, math.radians(sp) * s2)
+            pb.rotation_euler = (math.radians(sw) * s1, math.radians(tw), math.radians(sp) * s2)
             pb.keyframe_insert("rotation_euler", frame=frame)
             if pb.name == "hips":
                 pb.location = (0, -hips_drop, 0)    # local Y = up for the hips bone
@@ -216,21 +218,73 @@ class Animator:
             self.key(f + 1, pose, drop, fwd)
 
 
-def gait(p, amp_leg, amp_knee, amp_arm, elbow, lean, bounce, crouch=0.0):
-    s = math.sin(p * math.tau)
-    c = math.cos(p * math.tau)
+def gait(p, amp_leg, amp_knee, amp_arm, elbow, lean, bounce, crouch=0.0, run=False, injured=False, twist=8.0):
+    """Walk/run cycle. Phase p: left thigh forward at p=.25. Knees bend on the SWINGING leg."""
+    th = p * math.tau
+    s, c = math.sin(th), math.cos(th)
     pose = {}
     for side, k in (("L", 1), ("R", -1)):
-        pose[f"thigh.{side}"] = amp_leg * s * k + crouch * 55
-        knee = amp_knee * max(0.0, -c * k) + crouch * 90 + 6
+        sk, ck = s * k, c * k
+        amp = amp_leg
+        if injured and side == "R":
+            amp *= 0.8                       # shorter step on the hurt leg
+        pose[f"thigh.{side}"] = amp * sk + crouch * 55 + (8 if run else 2)
+        swing = max(0.0, ck) ** 0.8          # leg travelling forward
+        stance = max(0.0, -ck)
+        knee = amp_knee * swing + (12 if run else 5) * stance ** 2 + crouch * 90 + 4
+        if run:
+            knee += 25 * max(0.0, -sk) * swing  # back kick right after push-off
         pose[f"shin.{side}"] = -knee
-        pose[f"foot.{side}"] = knee * 0.35 - crouch * 30
-        pose[f"upperarm.{side}"] = (-amp_arm * s * k, 6)
-        pose[f"forearm.{side}"] = elbow + max(0.0, amp_arm * 0.4 * s * k)
-    pose["spine"] = lean * 0.6 + crouch * 20
-    pose["chest"] = lean * 0.4
-    pose["neck"] = -lean * 0.5
-    return pose, bounce * abs(math.cos(p * math.tau)) * 0.04 + crouch * 0.38, 0.0
+        # toe lifts during swing, pushes off at the end of stance
+        pose[f"foot.{side}"] = knee * 0.3 - 18 * max(0.0, -sk) * stance - crouch * 30
+        arm = amp_arm
+        if injured and side == "L":
+            # clutching the wound
+            pose["upperarm.L"] = (25 + 4 * s, 18, 0)
+            pose["forearm.L"] = 115
+            continue
+        pose[f"upperarm.{side}"] = (-arm * sk + (12 if run else 3), 8 + (4 if run else 0))
+        pose[f"forearm.{side}"] = elbow + arm * 0.35 * max(0.0, -sk) - arm * 0.15 * max(0.0, sk)
+    hurt = 14 if injured else 0
+    pose["hips"] = (0, 2.5 * c * (1.6 if injured else 1), twist * s)
+    pose["spine"] = (lean * 0.6 + crouch * 20 + hurt, 0, -twist * 0.4 * s)
+    pose["chest"] = (lean * 0.4 + hurt * 0.6, 0, -twist * 0.9 * s)
+    pose["neck"] = (-lean * 0.55 - hurt * 0.8, 0, twist * 0.5 * s)
+    pose["head"] = (-lean * 0.2, 0, twist * 0.3 * s)
+    if run:
+        drop = bounce * 0.045 * (1 - abs(s))         # low at mid-stance, high in flight
+    else:
+        drop = bounce * 0.03 * abs(s)                 # low at contact, high at passing
+    if injured:
+        drop += 0.035 * max(0.0, s)                   # dip when landing on the hurt leg
+    return pose, drop + crouch * 0.38, 0.0
+
+
+def vault_pose(p):
+    """Window vault, 0..1: reach for the sill, swing the body over on the hands, land running."""
+    def seg(a, b):
+        return max(0.0, min(1.0, (p - a) / (b - a)))
+    def ease(t):
+        return t * t * (3 - 2 * t)
+    reach, over, land = ease(seg(0.0, 0.25)), ease(seg(0.2, 0.6)), ease(seg(0.55, 1.0))
+    body = 15 + 30 * reach + 12 * over - 57 * land                     # whole-body pitch forward
+    pose = {
+        "hips": (body, 0, 0),
+        "spine": (10 * reach - 10 * land, 0, 0),
+        "chest": (10 * reach, 0, 0),
+        "neck": (-30 * reach - 20 * over + 50 * land, 0, 0),
+    }
+    for side, k in (("L", 1), ("R", -1)):
+        # arms reach down to the sill and push off
+        pose[f"upperarm.{side}"] = (75 * reach - 70 * over + (-10 if k > 0 else 25) * land, 12)
+        pose[f"forearm.{side}"] = 10 + 20 * over + 50 * land
+        # legs tuck up and over, then reach for the ground
+        tuck = math.sin(min(1.0, seg(0.15, 0.75)) * math.pi)
+        lead = 1.0 if k > 0 else 0.7
+        pose[f"thigh.{side}"] = 105 * tuck * lead - body * 0.3 + (30 if k > 0 else -15) * land
+        pose[f"shin.{side}"] = -(110 * tuck + 20 * land)
+        pose[f"foot.{side}"] = 20 * tuck
+    return pose, 0.12 * reach * (1 - land), 0.0
 
 
 def make_anims(rig, killer=False):
@@ -238,10 +292,13 @@ def make_anims(rig, killer=False):
     A.cycle("idle", 48, lambda p: ({"chest": 2 * math.sin(p * math.tau), "neck": -1.5 * math.sin(p * math.tau),
                                     "upperarm.L": (0, 6), "upperarm.R": (0, 6), "forearm.L": 8, "forearm.R": 8,
                                     "spine": 12 if killer else 0}, 0.005 * math.sin(p * math.tau), 0))
-    A.cycle("walk", 32, lambda p: gait(p, 24, 38, 18, 10, 14 if killer else 4, 1))
-    A.cycle("run", 20, lambda p: gait(p, 42, 75, 45, 70, 24 if killer else 16, 2))
+    A.cycle("walk", 20, lambda p: gait(p, 30, 55, 22, 12, 14 if killer else 4, 1))
+    A.cycle("run", 16, lambda p: gait(p, 45, 100, 50, 85, 22 if killer else 15, 1, run=True, twist=10))
     if not killer:
-        A.cycle("crouch", 36, lambda p: gait(p, 16, 25, 10, 30, 30, 0.3, crouch=1.0))
+        A.cycle("crouch", 28, lambda p: gait(p, 18, 30, 10, 40, 30, 0.3, crouch=1.0))
+        A.cycle("walk_hurt", 22, lambda p: gait(p, 26, 45, 18, 15, 8, 1, injured=True))
+        A.cycle("run_hurt", 16, lambda p: gait(p, 42, 90, 45, 85, 20, 1, run=True, injured=True, twist=9))
+        A.cycle("vault", 24, vault_pose)
         A.cycle("crawl", 40, lambda p: ({"hips": 82, "spine": -10, "neck": -55,
                                           "upperarm.L": 150 + 25 * math.sin(p * math.tau), "upperarm.R": 150 - 25 * math.sin(p * math.tau),
                                           "forearm.L": 20, "forearm.R": 20, "thigh.L": -8 + 10 * math.sin(p * math.tau),
@@ -364,6 +421,8 @@ def finish(name, J, body, parts, killer):
                               export_animations=True, export_animation_mode="ACTIONS", export_apply=False)
     if PREVIEW:
         preview(name, rig)
+    if "--strip" in sys.argv:
+        strip(name, rig, ["run", "walk", "run_hurt", "walk_hurt", "vault"] if not killer else ["run", "walk"])
 
 
 def preview(name, rig):
@@ -390,6 +449,29 @@ def preview(name, rig):
         scn.frame_set(6)
         scn.render.filepath = f"/tmp/preview_{name}_{act}.png"
         bpy.ops.render.render(write_still=True)
+
+
+def strip(name, rig, acts):
+    """Fast side-view filmstrips (Workbench) for checking animation cycles."""
+    scn = bpy.context.scene
+    scn.render.engine = "BLENDER_WORKBENCH"
+    scn.render.resolution_x = 220
+    scn.render.resolution_y = 300
+    scn.display.shading.light = "STUDIO"
+    scn.display.shading.color_type = "MATERIAL"
+    bpy.ops.object.camera_add(location=(5.5, -0.3, 1.0), rotation=(math.radians(90), 0, math.radians(90)))
+    cam = bpy.context.active_object
+    cam.data.type = "ORTHO"
+    cam.data.ortho_scale = 2.9
+    scn.camera = cam
+    for act in acts:
+        a = bpy.data.actions[act]
+        rig.animation_data.action = a
+        n0, n1 = int(a.frame_range[0]), int(a.frame_range[1])
+        for i in range(8):
+            scn.frame_set(n0 + round((n1 - n0) * i / 8))
+            scn.render.filepath = f"/tmp/strip_{name}_{act}_{i}.png"
+            bpy.ops.render.render(write_still=True)
 
 
 if __name__ == "__main__":
