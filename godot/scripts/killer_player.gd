@@ -51,7 +51,12 @@ func _ready() -> void:
 	stain.position = Vector3(0, 2.0, 0)
 	add_child(stain)
 
+func _key(k: int) -> bool:
+	return not main.pause_open and Input.is_physical_key_pressed(k)
+
 func _unhandled_input(e: InputEvent) -> void:
+	if main.pause_open:
+		return
 	if not main.running:
 		return
 	if e is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
@@ -120,10 +125,10 @@ func _physics_process(dt: float) -> void:
 	cd = max(0.0, cd - dt)
 	var input := Vector2.ZERO
 	if main.running:
-		if Input.is_physical_key_pressed(KEY_W): input.y += 1
-		if Input.is_physical_key_pressed(KEY_S): input.y -= 1
-		if Input.is_physical_key_pressed(KEY_A): input.x -= 1
-		if Input.is_physical_key_pressed(KEY_D): input.x += 1
+		if _key(KEY_W): input.y += 1
+		if _key(KEY_S): input.y -= 1
+		if _key(KEY_A): input.x -= 1
+		if _key(KEY_D): input.x += 1
 	var forward := Vector3(-sin(yaw), 0, -cos(yaw))
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var dir := forward * input.y + right * input.x

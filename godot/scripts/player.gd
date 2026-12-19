@@ -80,6 +80,8 @@ func _ready() -> void:
 	cam.current = true
 
 func _unhandled_input(e: InputEvent) -> void:
+	if main.pause_open:
+		return
 	if e is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var r: Vector2 = e.relative
 		if abs(r.x) > 150 or abs(r.y) > 150:
@@ -100,7 +102,7 @@ func _unhandled_input(e: InputEvent) -> void:
 			last_ad = name_
 
 func key(k: int) -> bool:
-	return Input.is_physical_key_pressed(k)
+	return not main.pause_open and Input.is_physical_key_pressed(k)
 
 func _physics_process(dt: float) -> void:
 	burst = max(0.0, burst - dt)

@@ -124,6 +124,9 @@ var moon: DirectionalLight3D
 var grass_node: MultiMeshInstance3D
 var menu_cam: Camera3D
 var menu_orbit := 0.0
+var pause_box: PanelContainer
+var pause_open := false
+var pause_note: Label
 var thud: AudioStreamPlayer
 
 func _ready() -> void:
@@ -170,6 +173,16 @@ func _ready() -> void:
 			await get_tree().process_frame
 		get_viewport().get_texture().get_image().save_jpg("/tmp/menu_%s.jpg" % OS.get_environment("FOGBOUND_MENUSHOT"), 0.85)
 		get_tree().quit()
+	elif OS.has_environment("FOGBOUND_PAUSETEST"):
+		if not get_tree().has_meta("pt_done"):
+			get_tree().set_meta("pt_done", true)
+			_solo()
+			var tq = load("res://tests/pausetest.gd").new()
+			tq.main = self
+			add_child(tq)
+		else:
+			print("BACK IN MENU running=%s menu=%s" % [running, menu.visible])
+			get_tree().quit()
 	elif OS.has_environment("FOGBOUND_PERKTEST"):
 		_solo()
 		var tp = load("res://tests/perktest.gd").new()
@@ -933,6 +946,43 @@ func _build_ui() -> void:
 	status_lbl = _label(18, Color(1, 0.7, 0.4))
 	vb.add_child(status_lbl)
 	_refresh_perks()
+	# ---- pause menu (Esc in a match)
+	pause_box = PanelContainer.new()
+	pause_box.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var pbg := StyleBoxFlat.new()
+	pbg.bg_color = Color(0.02, 0.01, 0.02, 0.72)
+	pause_box.add_theme_stylebox_override("panel", pbg)
+	pause_box.visible = false
+	ui.add_child(pause_box)
+	var pc := CenterContainer.new()
+	pause_box.add_child(pc)
+	var pv := VBoxContainer.new()
+	pv.add_theme_constant_override("separation", 10)
+	pc.add_child(pv)
+	var pt := _label(64, Color(0.8, 0.07, 0.18))
+	pt.text = "PAUSED"
+	pt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	pv.add_child(pt)
+	pause_note = _label(16, Color(0.75, 0.72, 0.68))
+	pause_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	pv.add_child(pause_note)
+	pv.add_child(_menu_button("RESUME", func(): _set_pause(false)))
+	var psl := _label(16)
+	psl.text = "Mouse sensitivity"
+	pv.add_child(psl)
+	var ps := HSlider.new()
+	ps.min_value = 0.0006
+	ps.max_value = 0.006
+	ps.step = 0.0001
+	ps.value = cfg.get_value("settings", "sens", 0.0025)
+	ps.custom_minimum_size = Vector2(500, 26)
+	ps.value_changed.connect(func(v): cfg.set_value("settings", "sens", v); _save_cfg())
+	pv.add_child(ps)
+	pv.add_child(_check("Grass", "grass", true))
+	pv.add_child(_check("Volumetric fog", "vfog", true))
+	pv.add_child(_check("Fullscreen", "fullscreen", false))
+	pv.add_child(_menu_button("QUIT TO MENU", _quit_to_menu))
+	pv.add_child(_menu_button("QUIT TO DESKTOP", func(): get_tree().quit()))
 
 func _menu_button(text: String, cb: Callable) -> Button:
 	var b := _button(text, cb, 24)
@@ -1138,6 +1188,8 @@ func _show_lobby() -> void:
 	_menu_view("lobby")
 
 func _show_end(title: String, text: String) -> void:
+	if pause_open:
+		_set_pause(false)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	menu.visible = true
 	menu_from = "main"
@@ -1719,11 +1771,29 @@ func survivor_in_lunge(from: Vector3, dir: Vector3) -> int:
 func _unhandled_input(e: InputEvent) -> void:
 	if e is InputEventKey and e.pressed and not e.echo:
 		if e.physical_keycode == KEY_ESCAPE:
-			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+			if running and not menu.visible:
+				_set_pause(not pause_open)
+			else:
+				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		elif e.physical_keycode == KEY_SPACE and running and me and not am_killer:
 			_space()
-	if e is InputEventMouseButton and e.pressed and running:
+	if e is InputEventMouseButton and e.pressed and running and not pause_open and not menu.visible:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _set_pause(on: bool) -> void:
+	pause_open = on
+	pause_box.visible = on
+	var solo := multiplayer.multiplayer_peer is OfflineMultiplayerPeer
+	Engine.time_scale = 0.0 if (on and solo) else 1.0
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if on else Input.MOUSE_MODE_CAPTURED
+	if on:
+		pause_note.text = "Game paused." if solo else "Multiplayer: the match keeps going while this is open!"
+	elif me:
+		me.sens = cfg.get_value("settings", "sens", 0.0025)
+
+func _quit_to_menu() -> void:
+	Engine.time_scale = 1.0
+	_leave()
 
 func _space() -> void:
 	if sc.active:
@@ -1876,7 +1946,7 @@ func _physics_process(dt: float) -> void:
 
 func _survivor_frame(dt: float) -> String:
 	var hint := ""
-	var e := Input.is_physical_key_pressed(KEY_E)
+	var e := Input.is_physical_key_pressed(KEY_E) and not pause_open
 	var g = _near_gen()
 	var gt = _near_gate()
 	var mate = _hooked_mate_near()
@@ -1891,7 +1961,7 @@ func _survivor_frame(dt: float) -> String:
 			unhook_t = 0.0
 		bar.visible = true
 		bar.value = unhook_t
-	elif me.has_perk("instinct") and me.hp == 1 and me.state == "free" and Input.is_physical_key_pressed(KEY_H) and not me.moving:
+	elif me.has_perk("instinct") and me.hp == 1 and me.state == "free" and Input.is_physical_key_pressed(KEY_H) and not pause_open and not me.moving:
 		hint = "Healing yourself..."
 		me.heal += dt / 32.0
 		bar.visible = true
