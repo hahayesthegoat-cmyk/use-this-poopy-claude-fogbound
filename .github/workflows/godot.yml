@@ -1,0 +1,30 @@
+name: Build Godot exe
+
+on:
+  push:
+    branches: [main]
+    paths: ['godot/**', '.github/workflows/godot.yml']
+  workflow_dispatch:
+
+jobs:
+  export-windows:
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:4.3
+    env:
+      GODOT_VERSION: "4.3"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up export templates
+        run: |
+          mkdir -v -p ~/.local/share/godot/export_templates/
+          mv /root/.local/share/godot/export_templates/${GODOT_VERSION}.stable ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+      - name: Export Windows exe
+        run: |
+          mkdir -v -p build
+          cd godot
+          godot --headless --verbose --export-release "Windows Desktop" ../build/Fogbound.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fogbound-Godot-windows
+          path: build/
