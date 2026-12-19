@@ -260,6 +260,32 @@ def gait(p, amp_leg, amp_knee, amp_arm, elbow, lean, bounce, crouch=0.0, run=Fal
     return pose, drop + crouch * 0.38, 0.0
 
 
+def drop_pose(p):
+    """Pull a standing pallet down: reach up, yank it down with the whole body, recover. 0.5 s."""
+    def ease(t):
+        t = max(0.0, min(1.0, t))
+        return t * t * (3 - 2 * t)
+    reach = ease(p / 0.3)
+    yank = ease((p - 0.3) / 0.35)
+    back = ease((p - 0.7) / 0.3)
+    arm = 30 + 120 * reach - 110 * yank - 20 * back
+    pose = {
+        "spine": (-8 * reach + 35 * yank - 20 * back, 0, 0),
+        "chest": (-6 * reach + 15 * yank - 8 * back, 0, 0),
+        "neck": (10 * reach - 25 * yank + 12 * back, 0, 0),
+    }
+    for side, k in (("L", 1), ("R", -1)):
+        pose[f"upperarm.{side}"] = (arm, 14 - 6 * yank)
+        pose[f"forearm.{side}"] = 15 + 25 * yank
+        pose[f"hand.{side}"] = 20 * yank
+    # step into it with the left leg, right leg braced behind
+    pose["thigh.L"] = 25 * reach + 15 * yank - 30 * back
+    pose["shin.L"] = -(15 + 30 * yank - 35 * back)
+    pose["thigh.R"] = -15 * reach - 5 * yank + 15 * back
+    pose["shin.R"] = -(10 + 10 * yank)
+    return pose, 0.1 * yank * (1 - back), 0.0
+
+
 def vault_pose(p):
     """Window vault, 0..1: reach for the sill, swing the body over on the hands, land running."""
     def seg(a, b):
@@ -299,6 +325,7 @@ def make_anims(rig, killer=False):
         A.cycle("walk_hurt", 22, lambda p: gait(p, 26, 45, 18, 15, 8, 1, injured=True))
         A.cycle("run_hurt", 16, lambda p: gait(p, 42, 90, 45, 85, 20, 1, run=True, injured=True, twist=9))
         A.cycle("vault", 24, vault_pose)
+        A.cycle("pallet_drop", 12, drop_pose)
         A.cycle("crawl", 40, lambda p: ({"hips": 82, "spine": -10, "neck": -55,
                                           "upperarm.L": 150 + 25 * math.sin(p * math.tau), "upperarm.R": 150 - 25 * math.sin(p * math.tau),
                                           "forearm.L": 20, "forearm.R": 20, "thigh.L": -8 + 10 * math.sin(p * math.tau),
@@ -422,7 +449,7 @@ def finish(name, J, body, parts, killer):
     if PREVIEW:
         preview(name, rig)
     if "--strip" in sys.argv:
-        strip(name, rig, ["run", "walk", "run_hurt", "walk_hurt", "vault"] if not killer else ["run", "walk"])
+        strip(name, rig, ["run", "pallet_drop", "vault"] if not killer else ["run", "walk"])
 
 
 def preview(name, rig):

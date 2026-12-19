@@ -1511,6 +1511,7 @@ func _space() -> void:
 	for i in pallets.size():
 		var p = pallets[i]
 		if p.state == "up" and p.root.global_position.distance_to(me.global_position) < 2.3:
+			me.start_drop(p.root.global_position)
 			req_drop.rpc_id(1, i)
 			return
 

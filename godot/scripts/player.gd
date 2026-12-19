@@ -31,6 +31,7 @@ var vault_from := Vector3.ZERO
 var vault_to := Vector3.ZERO
 var vault_dur := 0.5
 var vault_slide := false
+var drop_t := 0.0          # pulling a pallet down
 var repairing := false
 var opening := false
 var peer_id := 1
@@ -84,6 +85,7 @@ func key(k: int) -> bool:
 
 func _physics_process(dt: float) -> void:
 	burst = max(0.0, burst - dt)
+	drop_t = max(0.0, drop_t - dt)
 	# only collide when actually walking/crawling (not carried, hooked or vaulting)
 	var solid := state in ["free", "down"]
 	collision_layer = 1 if solid else 0
@@ -102,6 +104,8 @@ func _physics_process(dt: float) -> void:
 		spd = BURST
 	if state == "down":
 		spd = 0.7
+	if drop_t > 0.0:
+		spd = 0.6   # you commit to the drop
 	if holding_e or not state in ["free", "down"]:
 		input = Vector2.ZERO
 	# camera-relative direction (Godot: -Z is forward)
@@ -126,7 +130,7 @@ func _physics_process(dt: float) -> void:
 	else:
 		velocity = Vector3.ZERO
 	# body turns at a limited rate, so facing and moving can differ (moonwalk / swerve tech)
-	if moving and state in ["free", "down"]:
+	if moving and state in ["free", "down"] and drop_t <= 0.0:
 		var ta := atan2(dir.x, dir.z)
 		var d := wrapf(ta - face, -PI, PI)
 		var rate := 16.0 * dt
@@ -134,6 +138,11 @@ func _physics_process(dt: float) -> void:
 	model.rotation.y = face
 	_animate(dt)
 	_update_camera()
+
+## Pull a pallet down: face it and play the drop animation (0.5 s).
+func start_drop(at: Vector3) -> void:
+	drop_t = 0.5
+	face = atan2(at.x - global_position.x, at.z - global_position.z)
 
 func start_vault(to: Vector3, dur: float, slide: bool) -> void:
 	state = "vault"
@@ -177,7 +186,9 @@ func _animate(_dt: float) -> void:
 			model.position.y = 0.55
 			model.play("hooked", 1.0)
 		_:
-			if repairing:
+			if drop_t > 0.0:
+				model.play("pallet_drop", 1.0, 0.06)
+			elif repairing:
 				model.play("repair", 1.0)
 			elif crouching:
 				model.play("crouch", max(0.2, hv / 1.0) * (-1.0 if back else 1.0))
