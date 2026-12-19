@@ -6,6 +6,9 @@ on:
     paths: ['godot/**', '.github/workflows/godot.yml']
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   export-windows:
     runs-on: ubuntu-latest
@@ -24,7 +27,20 @@ jobs:
           mkdir -v -p build
           cd godot
           godot --headless --verbose --export-release "Windows Desktop" ../build/Fogbound.exe
+      - name: Zip
+        run: cd build && apt-get update -qq && apt-get install -y -qq zip >/dev/null && zip -q -r ../Fogbound-Godot-windows.zip .
       - uses: actions/upload-artifact@v4
         with:
           name: Fogbound-Godot-windows
           path: build/
+      - name: Publish a release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: godot-build-${{ github.run_number }}
+          name: Fogbound (Godot) build ${{ github.run_number }}
+          make_latest: true
+          body: |
+            Fogbound for Windows, built with Godot 4.3 from commit ${{ github.sha }}.
+            Download **Fogbound-Godot-windows.zip**, unzip it and run **Fogbound.exe**.
+            Windows may say the app is unrecognized because it isn't code-signed: click More info → Run anyway.
+          files: Fogbound-Godot-windows.zip
