@@ -183,6 +183,11 @@ func _ready() -> void:
 		else:
 			print("BACK IN MENU running=%s menu=%s" % [running, menu.visible])
 			get_tree().quit()
+	elif OS.has_environment("FOGBOUND_HOOKSHOT"):
+		_solo()
+		var th = load("res://tests/hookshot.gd").new()
+		th.main = self
+		add_child(th)
 	elif OS.has_environment("FOGBOUND_PERKTEST"):
 		_solo()
 		var tp = load("res://tests/perktest.gd").new()
@@ -1897,7 +1902,9 @@ func _physics_process(dt: float) -> void:
 			n.global_position = killer.global_position + side + Vector3(0, 1.55, 0)
 			n.face = kf + PI / 2
 		elif n.state == "hooked" and n.hook_idx >= 0:
-			n.global_position = hooks[n.hook_idx].global_position + Vector3(0.9, 0.1, 0)
+			# shoulder (0.2 left of center, 1.44 up the model) lands on the hook's bend at (1.02, 2.72)
+			n.global_position = hooks[n.hook_idx].global_position + Vector3(0.82, 0.08, 0.05)
+			n.face = 0.0
 	_pallets_frame(dt)
 	# --- network send
 	send_t -= dt

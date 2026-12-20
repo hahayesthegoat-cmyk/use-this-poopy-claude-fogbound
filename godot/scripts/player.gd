@@ -228,7 +228,7 @@ func _animate(_dt: float) -> void:
 			model.position = Vector3(0.9, 0, 0).rotated(Vector3.UP, face)
 			model.play("carried", 1.0)
 		"hooked":
-			model.position.y = 0.55
+			model.position.y = 1.2   # hanging: left shoulder on the hook
 			model.play("hooked", 1.0)
 		_:
 			if drop_t > 0.0:
@@ -247,6 +247,8 @@ func _animate(_dt: float) -> void:
 func _update_camera() -> void:
 	var eye := 1.05 if crouching else 1.45
 	pivot.global_position = global_position + Vector3(0, eye, 0)
-	if state in ["hooked", "lifted", "carried"]:
+	if state == "hooked":
+		pivot.global_position.y += 1.1
+	elif state in ["lifted", "carried"]:
 		pivot.global_position.y += 0.4
 	pivot.rotation = Vector3(-pitch, yaw, 0)

@@ -333,9 +333,14 @@ def make_anims(rig, killer=False):
         A.cycle("repair", 16, lambda p: ({"spine": 20, "chest": 10, "neck": -10, "thigh.L": 35, "thigh.R": 20, "shin.L": -60, "shin.R": -40,
                                            "upperarm.L": 60 + 8 * math.sin(p * math.tau), "upperarm.R": 55 - 8 * math.sin(p * math.tau),
                                            "forearm.L": 50, "forearm.R": 55}, 0.18, 0.0))
-        A.cycle("hooked", 40, lambda p: ({"upperarm.L": (165 + 6 * math.sin(p * math.tau), 10), "upperarm.R": (165 - 6 * math.sin(p * math.tau), 10),
-                                           "forearm.L": 25, "forearm.R": 25, "neck": 25, "thigh.L": 8 * math.sin(p * math.tau),
-                                           "thigh.R": -8 * math.sin(p * math.tau), "shin.L": -15, "shin.R": -10}, 0.0, 0.0))
+        # impaled through the left shoulder: left hand grips the hook overhead, the rest hangs and struggles
+        A.cycle("hooked", 48, lambda p: ({
+            "upperarm.L": (150 + 6 * math.sin(p * math.tau), 22), "forearm.L": 75 + 8 * math.sin(p * math.tau),
+            "hand.L": 25,
+            "upperarm.R": (14 + 6 * math.sin(p * math.tau + 1), 10), "forearm.R": 22, "hand.R": 10,
+            "spine": (4, 7), "chest": (3, 5), "neck": (32 + 4 * math.sin(p * math.tau), -12), "head": (8, -6),
+            "thigh.L": 14 + 7 * math.sin(p * math.tau), "thigh.R": 4 - 7 * math.sin(p * math.tau),
+            "shin.L": -28, "shin.R": -16, "foot.L": 35, "foot.R": 30}, 0.0, 0.0))
         A.cycle("carried", 16, lambda p: ({"upperarm.L": 40 * math.sin(p * math.tau), "upperarm.R": -40 * math.sin(p * math.tau),
                                             "thigh.L": 20 * math.sin(p * math.tau), "thigh.R": -20 * math.sin(p * math.tau),
                                             "shin.L": -30, "shin.R": -30, "neck": 20}, 0.0, 0.0))
@@ -449,7 +454,7 @@ def finish(name, J, body, parts, killer):
     if PREVIEW:
         preview(name, rig)
     if "--strip" in sys.argv:
-        strip(name, rig, ["run", "pallet_drop", "vault"] if not killer else ["run", "walk"])
+        strip(name, rig, ["hooked"] if not killer else ["run", "walk"])
 
 
 def preview(name, rig):

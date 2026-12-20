@@ -85,7 +85,7 @@ func _process(dt: float) -> void:
 		model.rotation = Vector3(0, face, PI / 2)
 		model.position = Vector3(0.9, 0, 0).rotated(Vector3.UP, face)
 	elif state == "hooked":
-		model.position.y = 0.55
+		model.position.y = 1.2   # hanging: left shoulder on the hook
 	if stain:
 		stain.rotation.y = face + PI
 	visible = not state in ["dead", "escaped"]
